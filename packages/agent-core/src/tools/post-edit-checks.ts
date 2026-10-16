@@ -152,6 +152,11 @@ export async function runPostEditTypeCheck(
   // workspaces don't collide.
   const tsconfigDir = path.dirname(tsconfig);
   let result: { stdout: string; stderr: string; exitCode: number };
+  // The cap timer must not outlive the race: a pending 30 s timer keeps
+  // the event loop alive, so a one-shot CLI run that edited a .ts file
+  // exited up to 30 s after its final answer. Cleared when tsc wins, and
+  // unref'd so it never holds the process open on its own either.
+  let capTimer: ReturnType<typeof setTimeout> | undefined;
   try {
     // Use a Promise.race against a timeout — ctx.runCommand does its
     // own timeout but we want a hard cap regardless of host config.
@@ -162,16 +167,19 @@ export async function runPostEditTypeCheck(
         tsconfigDir
       ),
       new Promise<{ stdout: string; stderr: string; exitCode: number }>((resolve) => {
-        setTimeout(() => resolve({
+        capTimer = setTimeout(() => resolve({
           stdout: '',
           stderr: 'post-edit-check: tsc timed out after 30s',
           exitCode: 124
         }), POST_EDIT_TIMEOUT_MS);
+        if (typeof capTimer === 'object' && typeof capTimer.unref === 'function') {capTimer.unref();}
       })
     ]);
   } catch {
     // Don't let post-edit-check failure break the tool result.
     return { newErrorCount: 0, warning: undefined };
+  } finally {
+    if (capTimer !== undefined) {clearTimeout(capTimer);}
   }
 
   if (result.exitCode === 124) {
