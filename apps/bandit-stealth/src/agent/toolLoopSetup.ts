@@ -141,7 +141,13 @@ export async function buildTurnRunContext(
   // agent claims something it didn't actually do. Writes to
   // .bandit/turns/turn-<timestamp>.jsonl in the workspace.
   const turnLog = await openTurnLog(workspaceRoot).catch(() => null);
-  await turnLog?.append({ type: 'user-prompt', prompt: previewText(userGoal) });
+  // The conversation id lets a delete find this turn's log again (and the
+  // Stealth IDE group turns of one conversation into one history row).
+  await turnLog?.append({
+    type: 'user-prompt',
+    prompt: previewText(userGoal),
+    conversationId: ctx.conversations?.currentId
+  });
 
   // Derive a short turn id from the log filename so checkpoints
   // and turn logs line up on disk for forensic replay.

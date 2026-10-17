@@ -2,6 +2,10 @@
 
 All notable changes to **Bandit Stealth** are listed here. Versions follow the extension's own release cadence.
 
+## Unreleased
+
+- **Deleting a conversation deletes its turn logs too.** Its `.bandit/turns` transcripts and their checkpoints are removed and named in `.bandit/turns/.deleted.json`, so the Stealth IDE, which lists that folder as conversation history, stops showing a conversation deleted here. Turn logs now record the conversation id; logs written before this can't be matched and are left alone.
+
 ## 1.7.465
 
 - File deny rules cover writes inside quoted shell commands such as `sh -c 'echo x > security/file'` and nested shell invocations. A shell allow rule cannot override a denied destination.

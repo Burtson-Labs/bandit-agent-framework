@@ -146,6 +146,122 @@ export function redactLogValue(value: unknown, depth = 0): unknown {
   return out;
 }
 
+/**
+ * Marker file in .bandit/turns naming deleted conversations and turn files.
+ * Shared with the Stealth IDE, which lists .bandit/turns as conversation
+ * history and hides anything named here — so a transcript restored by git or
+ * another tool after a delete stays deleted.
+ */
+export const TURN_TOMBSTONE_FILE = '.deleted.json';
+
+interface TurnTombstone {
+  files: string[];
+  conversations: string[];
+}
+
+async function readTombstone(dir: string): Promise<TurnTombstone> {
+  try {
+    const parsed = JSON.parse(await fs.promises.readFile(path.join(dir, TURN_TOMBSTONE_FILE), 'utf8')) as Partial<TurnTombstone>;
+    return {
+      files: Array.isArray(parsed.files) ? parsed.files.filter((f): f is string => typeof f === 'string') : [],
+      conversations: Array.isArray(parsed.conversations)
+        ? parsed.conversations.filter((c): c is string => typeof c === 'string')
+        : []
+    };
+  } catch {
+    return { files: [], conversations: [] };
+  }
+}
+
+/** The conversation id a turn log was recorded under (its user-prompt line). */
+function conversationIdOf(text: string): string | undefined {
+  for (const line of text.split('\n')) {
+    if (!line.trim()) {continue;}
+    try {
+      const ev = JSON.parse(line) as Record<string, unknown>;
+      if (ev.type === 'user-prompt') {return typeof ev.conversationId === 'string' ? ev.conversationId : undefined;}
+      if (ev.type === 'meta') {return typeof ev.conversationId === 'string' ? ev.conversationId : undefined;}
+    } catch {
+      /* corrupt line */
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Remove the turn logs recorded for one conversation, everywhere they live:
+ * the tombstone first (so they stay hidden even if a file can't be removed or
+ * comes back), then each .bandit/turns file, then the checkpoints recorded for
+ * those turns (.bandit/checkpoints/<turn>/ and their index.json rows).
+ *
+ * Deleting a conversation in the extension used to drop only its history
+ * record; the turn logs stayed in .bandit/turns, and the Stealth IDE — which
+ * lists that folder — kept showing the conversation.
+ *
+ * Only turn logs that carry `conversationId` can be matched; older ones
+ * (written before the id was recorded) are untouched.
+ */
+export async function deleteConversationTurnLogs(
+  workspaceRoot: string,
+  conversationIds: string | string[]
+): Promise<{ removed: string[]; failed: string[] }> {
+  const ids = new Set(Array.isArray(conversationIds) ? conversationIds : [conversationIds]);
+  const dir = path.resolve(workspaceRoot, LOG_DIR);
+  let names: string[];
+  try {
+    names = (await fs.promises.readdir(dir)).filter((n) => n.endsWith('.jsonl'));
+  } catch {
+    return { removed: [], failed: [] };
+  }
+  const matched: string[] = [];
+  for (const name of names) {
+    try {
+      const id = conversationIdOf(await fs.promises.readFile(path.join(dir, name), 'utf8'));
+      if (id && ids.has(id)) {matched.push(name);}
+    } catch {
+      /* unreadable — not ours to judge */
+    }
+  }
+  if (matched.length === 0 && ids.size === 0) {return { removed: [], failed: [] };}
+
+  const tombstone = await readTombstone(dir);
+  const next: TurnTombstone = {
+    files: [...new Set([...tombstone.files, ...matched])],
+    conversations: [...new Set([...tombstone.conversations, ...ids])]
+  };
+  await fs.promises.writeFile(path.join(dir, TURN_TOMBSTONE_FILE), `${JSON.stringify(next, null, 2)}\n`);
+
+  const removed: string[] = [];
+  const failed: string[] = [];
+  for (const name of matched) {
+    try {
+      await fs.promises.rm(path.join(dir, name), { force: true });
+      removed.push(name);
+    } catch {
+      failed.push(name);
+    }
+  }
+
+  const checkpoints = path.resolve(workspaceRoot, '.bandit/checkpoints');
+  const stems = new Set(matched.map((n) => n.replace(/\.jsonl$/, '')));
+  for (const stem of stems) {
+    await fs.promises.rm(path.join(checkpoints, stem), { recursive: true, force: true }).catch(() => {});
+  }
+  try {
+    const indexPath = path.join(checkpoints, 'index.json');
+    const index = JSON.parse(await fs.promises.readFile(indexPath, 'utf8')) as unknown;
+    if (Array.isArray(index)) {
+      const kept = index.filter(
+        (row) => !(row && typeof row === 'object' && stems.has(String((row as { turnId?: unknown }).turnId)))
+      );
+      if (kept.length !== index.length) {await fs.promises.writeFile(indexPath, `${JSON.stringify(kept, null, 1)}\n`);}
+    }
+  } catch {
+    /* no checkpoints */
+  }
+  return { removed, failed };
+}
+
 /** Truncate a string for log preview — protects against multi-MB tool outputs. */
 export function previewText(s: unknown): string {
   const str = typeof s === 'string' ? s : JSON.stringify(s ?? '');
