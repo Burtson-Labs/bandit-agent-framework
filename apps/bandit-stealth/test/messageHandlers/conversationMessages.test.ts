@@ -18,8 +18,14 @@ import type { ProviderContext } from '../../src/provider/context';
 import type { ConversationMessageDeps } from '../../src/provider/messageHandlers/conversationMessages';
 
 vi.mock('vscode', () => ({
-  window: { showWarningMessage: vi.fn(async () => undefined) }
+  window: { showWarningMessage: vi.fn(async () => undefined) },
+  workspace: { workspaceFolders: [{ uri: { fsPath: '/ws' } }] }
 }));
+
+const hostKit = vi.hoisted(() => ({
+  deleteConversationTurnLogs: vi.fn(async () => ({ removed: [], failed: [] }))
+}));
+vi.mock('@burtson-labs/host-kit', () => hostKit);
 
 import {
   handleClearConversation,
@@ -161,6 +167,9 @@ describe('conversationMessages', () => {
       await handleDeleteConversation(ctxWrap.ctx, depsWrap.deps, 'conv-other');
 
       expect(ctxWrap.conversationsRemoveCalls).toEqual(['conv-other']);
+      // The conversation's turn logs go too, or the Stealth IDE (which lists
+      // .bandit/turns) keeps showing a conversation deleted here.
+      expect(hostKit.deleteConversationTurnLogs).toHaveBeenLastCalledWith('/ws', ['conv-other']);
       expect(depsWrap.cancelCalls).toBe(0);
       expect(depsWrap.clearActiveCalls).toBe(0);
       expect(depsWrap.setHistoryCalls).toEqual([]);

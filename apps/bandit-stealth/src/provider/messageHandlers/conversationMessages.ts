@@ -18,6 +18,7 @@
  * is actually wanted.
  */
 import * as vscode from 'vscode';
+import { deleteConversationTurnLogs } from '@burtson-labs/host-kit';
 import type { IncomingMessage } from '../../messages';
 import type { ProviderContext } from '../context';
 
@@ -66,7 +67,9 @@ export async function handleClearAllConversations(
   deps.resetBusyImmediate();
   ctx.intent.reset();
   await ctx.diffPreviews.clearSessions();
+  const ids = ctx.conversations.getSorted(true).map((c) => c.id);
   await ctx.conversations.clearAll();
+  await removeTurnLogs(ids);
   await ctx.syncState();
   // silent — the chat feed visibly empties.
 }
@@ -110,6 +113,20 @@ export async function handleSelectConversation(
   await ctx.syncState();
 }
 
+/**
+ * Deleting a conversation removes its turn logs from .bandit/turns too
+ * (and tombstones them). Without this the record left the history list but
+ * the transcripts stayed on disk, and the Stealth IDE — which lists that
+ * folder — kept showing the conversation. Never blocks the delete.
+ */
+async function removeTurnLogs(ids: string[]): Promise<void> {
+  const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  if (!root || ids.length === 0) {
+    return;
+  }
+  await deleteConversationTurnLogs(root, ids).catch(() => undefined);
+}
+
 export async function handleDeleteConversation(
   ctx: ProviderContext,
   deps: ConversationMessageDeps,
@@ -117,6 +134,7 @@ export async function handleDeleteConversation(
 ): Promise<void> {
   const wasCurrent = ctx.conversations.currentId === id;
   await ctx.conversations.remove(id);
+  await removeTurnLogs([id]);
   if (wasCurrent) {
     await openHistoryView(ctx, deps, { clearActive: true });
     return;

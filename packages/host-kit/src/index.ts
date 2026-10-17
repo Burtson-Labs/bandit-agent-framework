@@ -350,6 +350,8 @@ export {
   parseTurnLog,
   summarizeTurnTrace,
   formatTurnTraceMarkdown,
+  deleteConversationTurnLogs,
+  TURN_TOMBSTONE_FILE,
   type TurnLogger,
   type TurnLogEvent,
   type TurnTrace,
