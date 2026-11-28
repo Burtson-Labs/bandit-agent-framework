@@ -310,9 +310,9 @@ jobs:
           body: |
             ## Highlights
 
-            - Python is no longer required (since 1.7.459): plan steps that scan the project, read and write files, run a command or build a diff run inside the extension, so there is no "install Python" warning or modal.
-            - A failing project script (`lint`, `test`) in an agent plan is reported as failed with its error output, instead of "Scripts succeeded".
-            - Windows: absolute workspace paths are accepted whatever the drive-letter case (`c:\` vs `C:\`); an installed Python is found again for the optional `.py` syntax check; long non-English command output no longer shows "�".
+            - Opening your home folder no longer warns that Bandit ignored part of your own `~/.bandit/settings.json`: there it is your user settings, read once and in full (host-kit 0.4.79). A symlink, letter case, a trailing separator or a Windows 8.3 short name all count as the home folder; projects under it with their own `.bandit` stay untrusted until you trust them.
+            - "Trust this folder's .bandit settings" says there is nothing to trust in the home folder, and refuses a folder above it or a drive root, since trust covers every folder under it.
+            - Since 1.7.459/1.7.460: Python is no longer required, a failing `lint`/`test` script in an agent plan is reported as failed, and several Windows path fixes.
 
             ## Install
 
