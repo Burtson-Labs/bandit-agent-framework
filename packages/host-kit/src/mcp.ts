@@ -15,6 +15,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { McpClientPool, McpServerConfig, McpServersFile } from '@burtson-labs/agent-core';
+import { isHomeFolder } from './homeFolder';
 import { setMcpServerLocal } from './permissions';
 
 /**
@@ -88,10 +89,11 @@ async function resolveBanditApiKey(): Promise<string | null> {
  */
 export async function loadMcpServersConfig(cwd: string): Promise<McpServersFile['mcpServers']> {
   const merged: McpServersFile['mcpServers'] = {};
-  const candidates = [
-    globalMcpPath(),
-    path.resolve(cwd, '.bandit', 'mcp-servers.json')
-  ];
+  // In the home folder the workspace file IS the global one (homeFolder.ts):
+  // read it once.
+  const candidates = isHomeFolder(cwd)
+    ? [globalMcpPath()]
+    : [globalMcpPath(), path.resolve(cwd, '.bandit', 'mcp-servers.json')];
   for (const file of candidates) {
     try {
       const raw = await fs.promises.readFile(file, 'utf-8');

@@ -171,6 +171,13 @@ export {
   TRUST_PROJECT_SETTINGS_ENV,
   type WorkspaceTrustOptions
 } from './workspaceTrust';
+export {
+  isHomeFolder,
+  isSameFolder,
+  isFilesystemRoot,
+  isTooBroadToTrust,
+  type FolderPathOptions
+} from './homeFolder';
 export { patchTargets } from './patchTargets';
 export {
   evaluateSecurityGuard,

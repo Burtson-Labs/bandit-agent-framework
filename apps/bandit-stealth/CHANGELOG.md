@@ -2,6 +2,11 @@
 
 All notable changes to **Bandit Stealth** are listed here. Versions follow the extension's own release cadence.
 
+## 1.7.461 (2026-11-28)
+
+- **Opening your home folder no longer warns about your own settings.** With the home folder open as the workspace, its `.bandit` folder is `~/.bandit`, where your own Bandit settings live. host-kit read `~/.bandit/settings.json` twice there: once as your settings and again as an untrusted project file, so the extension warned `Bandit ignored part of .bandit/settings.json in "mark": permissions.allow`, and with the home folder trusted every hook would have run twice. Your `~/.bandit/settings.json` and `settings.local.json` now load once, in full, as your settings (host-kit 0.4.79). The home folder is recognised by any spelling of it: a symlink, different letter case, a trailing separator or a Windows 8.3 short name such as `C:\Users\HOMEUS~1`. Only the home folder itself: a project under it with its own `.bandit` folder stays untrusted until you trust it, and a project without one sees `~/.bandit/settings.json` only as your settings, as before.
+- **"Trust this folder's .bandit settings" refuses folders that are too broad.** In the home folder it says there is nothing to trust. On a folder above the home folder or a drive root (`C:\`, `/`) it refuses, because trust covers every folder under it.
+
 ## 1.7.460 (2026-11-28)
 
 Fixes found by testing 1.7.459 hands-on in Windows 11 and Ubuntu 24.04 virtual machines, with and without Python installed.

@@ -22,6 +22,7 @@ import * as path from 'path';
 import * as os from 'os';
 import type { SecurityGuardSettings } from './securityGuard';
 import { mkdirInProjectBandit } from './projectDir';
+import { isHomeFolder } from './homeFolder';
 import { isWorkspaceTrusted, loadUserGrants, rememberUserGrant } from './workspaceTrust';
 
 export type HookEvent = 'PreToolUse' | 'PostToolUse' | 'Stop';
@@ -100,12 +101,26 @@ export async function loadHookSettings(cwd: string, opts?: LoadHookSettingsOptio
   // wider mode are dropped and reported in `ignoredUntrusted`. The user's own
   // "always allow" choices are remembered under ~/.bandit and still apply —
   // see workspaceTrust.ts for why that split exists.
-  const trusted = opts?.trusted ?? await isWorkspaceTrusted(cwd, { homeDir: opts?.homeDir, env: opts?.env });
-  const candidates: Array<{ file: string; workspace: boolean }> = [
-    { file: path.join(opts?.homeDir ?? os.homedir(), '.bandit', 'settings.json'), workspace: false },
-    { file: path.resolve(cwd, '.bandit/settings.json'), workspace: true },
-    { file: path.resolve(cwd, '.bandit/settings.local.json'), workspace: true }
-  ];
+  //
+  // Opened in the home folder itself, the workspace's `.bandit` IS
+  // `~/.bandit` (homeFolder.ts): its settings.json and settings.local.json
+  // are the user's own, read once and in full. Only that one folder — a
+  // project under ~ is a workspace like any other, and nothing here walks up
+  // from `cwd` into ~.
+  const home = opts?.homeDir ?? os.homedir();
+  const userDir = path.join(home, '.bandit');
+  const inHome = isHomeFolder(cwd, home);
+  const trusted = inHome || (opts?.trusted ?? await isWorkspaceTrusted(cwd, { homeDir: opts?.homeDir, env: opts?.env }));
+  const candidates: Array<{ file: string; workspace: boolean }> = inHome
+    ? [
+      { file: path.join(userDir, 'settings.json'), workspace: false },
+      { file: path.join(userDir, 'settings.local.json'), workspace: false }
+    ]
+    : [
+      { file: path.join(userDir, 'settings.json'), workspace: false },
+      { file: path.resolve(cwd, '.bandit/settings.json'), workspace: true },
+      { file: path.resolve(cwd, '.bandit/settings.local.json'), workspace: true }
+    ];
   const userGrants = trusted ? [] : await loadUserGrants(cwd, { homeDir: opts?.homeDir }).catch(() => [] as string[]);
   const merged: HookSettings = {
     hooks: {},

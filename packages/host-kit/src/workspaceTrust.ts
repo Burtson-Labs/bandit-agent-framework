@@ -36,6 +36,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
+import { isTooBroadToTrust } from './homeFolder';
+
 export const TRUST_PROJECT_SETTINGS_ENV = 'BANDIT_TRUST_PROJECT_SETTINGS';
 
 interface TrustFile {
@@ -128,8 +130,21 @@ export async function isWorkspaceTrusted(root: string, opts: WorkspaceTrustOptio
   return trusted.some((t) => isSameOrInside(target, t));
 }
 
-/** Remember a folder as trusted. Idempotent. */
+/**
+ * Remember a folder as trusted. Idempotent.
+ *
+ * Throws for the home folder, a folder above it or a filesystem root
+ * (isTooBroadToTrust): trust covers every subfolder, so it would trust every
+ * repository on the machine. The home folder's own `.bandit` needs no trust;
+ * it is the user's settings and always loads in full.
+ */
 export async function trustWorkspace(root: string, opts: WorkspaceTrustOptions = {}): Promise<string> {
+  if (isTooBroadToTrust(root, opts.homeDir)) {
+    throw new Error(
+      `Bandit does not trust ${root}: it is the home folder, a folder above it or a drive root, ` +
+      'and trusting it would trust every folder under it. Trust the project folder instead.'
+    );
+  }
   const target = normalizeWorkspaceRoot(root);
   const file = await readTrustFile(opts.homeDir);
   if (!file.trusted.map(normalizeWorkspaceRoot).includes(target)) {

@@ -8,6 +8,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const vscodeMock = vi.hoisted(() => ({
@@ -117,6 +118,28 @@ describe('Trust this folder\'s .bandit settings', () => {
     await trustWorkspaceSettings();
     expect(hostKitMock.trustWorkspace).not.toHaveBeenCalled();
     expect(vscodeMock.warnings[0].message).toContain('Open a folder first');
+  });
+
+  it('does not trust the home folder: its .bandit is the user\'s own settings, already in full', async () => {
+    vscodeMock.folders = [{ uri: { fsPath: os.homedir() + path.sep }, name: 'mark' }];
+    vscodeMock.warningChoice = TRUST_ACTION;
+    await trustWorkspaceSettings();
+    expect(hostKitMock.trustWorkspace).not.toHaveBeenCalled();
+    expect(vscodeMock.warnings).toHaveLength(0);
+    expect(vscodeMock.infos[0]).toContain('is your home folder');
+  });
+
+  it('refuses a folder above home or a drive root, without a modal', async () => {
+    for (const dir of [path.dirname(os.homedir()), path.parse(os.homedir()).root]) {
+      vscodeMock.folders = [{ uri: { fsPath: dir }, name: 'up' }];
+      vscodeMock.warnings.length = 0;
+      vscodeMock.warningChoice = TRUST_ACTION;
+      await trustWorkspaceSettings();
+      expect(hostKitMock.trustWorkspace).not.toHaveBeenCalled();
+      expect(vscodeMock.warnings).toHaveLength(1);
+      expect(vscodeMock.warnings[0].options).toBeUndefined();
+      expect(vscodeMock.warnings[0].message).toContain('trust covers every folder under it');
+    }
   });
 
   it('says so when the folder is already trusted, without a modal', async () => {

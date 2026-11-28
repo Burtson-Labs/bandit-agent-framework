@@ -1,6 +1,8 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import {
+  isHomeFolder,
+  isTooBroadToTrust,
   isWorkspaceTrusted,
   loadHookSettings,
   trustWorkspace,
@@ -21,6 +23,11 @@ import { TRUST_ACTION } from '../helpers/workspaceTrust';
  * reload. Trusting needs a modal confirmation that says what it enables, and
  * is refused while VS Code has the workspace in Restricted Mode: VS Code's own
  * trust decision comes first.
+ *
+ * The home folder is not trusted, and needs no trust: opened in ~, the
+ * folder's `.bandit` is `~/.bandit`, the user's own settings, which host-kit
+ * loads in full. A folder above home or a drive root is refused, since trust
+ * covers every subfolder (host-kit isTooBroadToTrust).
  */
 function currentFolder(): { root: string; name: string } | undefined {
   const folder = vscode.workspace.workspaceFolders?.[0];
@@ -50,6 +57,18 @@ export async function trustWorkspaceSettings(): Promise<void> {
   if (!vscode.workspace.isTrusted) {
     void vscode.window.showWarningMessage(
       `VS Code has "${folder.name}" in Restricted Mode, so Bandit will not trust its .bandit settings. Trust the workspace in VS Code first (Manage Workspace Trust).`
+    );
+    return;
+  }
+  if (isHomeFolder(folder.root)) {
+    void vscode.window.showInformationMessage(
+      `"${folder.name}" is your home folder, so its .bandit folder holds your own Bandit settings. They already apply in full; there is nothing to trust.`
+    );
+    return;
+  }
+  if (isTooBroadToTrust(folder.root)) {
+    void vscode.window.showWarningMessage(
+      `Bandit does not trust "${folder.name}": it is a drive root or a folder above your home folder, and trust covers every folder under it. Open the project folder and trust that instead.`
     );
     return;
   }
