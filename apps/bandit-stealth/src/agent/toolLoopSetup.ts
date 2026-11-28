@@ -65,6 +65,7 @@ import type { ConversationEntry } from '../services/conversationTypes';
 import { NodeToolExecutionContext } from './nodeToolContext';
 import { extensionOfflineMode } from '../helpers/offlineMode';
 import { resolveGatewayOrigin } from '../helpers/endpoints';
+import { activationText } from './promptPrefix';
 
 type SkillRegistry = ReturnType<typeof createDefaultSkillRegistry>;
 type ToolRegistry = ReturnType<SkillRegistry['buildToolRegistryWithMap']>['registry'];
@@ -149,7 +150,12 @@ export async function buildTurnRunContext(
     : `turn-${Date.now()}`;
   const checkpointStore = new CheckpointStore({ workspaceRoot });
 
-  const activeSkills = skillRegistry.resolveActiveSkills(userGoal);
+  // Skills trigger on every user prompt of the conversation, not just this
+  // one, so their tools and instructions stay put once active and the prompt
+  // prefix (tool schemas + system prompt) is the same from turn to turn
+  // (promptPrefix.ts).
+  const triggerText = activationText(conversation, userGoal);
+  const activeSkills = skillRegistry.resolveActiveSkills(triggerText);
   const { registry, toolToSkill } = skillRegistry.buildToolRegistryWithMap(activeSkills);
   const skillNameById = new Map(activeSkills.map((s) => [s.id, s.name]));
 
@@ -240,11 +246,10 @@ export async function buildTurnRunContext(
   try {
     await ctx.mcp.ensureHydrated(workspaceRoot);
     if (ctx.mcpPool.list().length > 0) {
-      // Pass the user's last prompt so on-mention servers only
-      // register when their triggers appear in the text — keeps the
-      // prompt budget small for users with many servers.
-      const lastUserMessage = [...conversation].reverse().find((e) => e.role === 'user')?.content ?? '';
-      const mcpTools = await getAllMcpAgentTools(ctx.mcpPool, lastUserMessage);
+      // On-mention servers register when their triggers appear in any user
+      // prompt of the conversation (keeps the prompt budget small for users
+      // with many servers, and the tool list stable once a server joined).
+      const mcpTools = await getAllMcpAgentTools(ctx.mcpPool, triggerText);
       for (const t of mcpTools) {registry.register(t);}
     }
   } catch (err) {

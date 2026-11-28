@@ -2,6 +2,10 @@
 
 All notable changes to **Bandit Stealth** are listed here. Versions follow the extension's own release cadence.
 
+## 1.7.462 (2026-11-28)
+
+- **Follow-up prompts start answering sooner on local models.** The start of the prompt (tool list and system prompt) now stays byte-identical from one prompt to the next, so Ollama reuses what it already processed instead of reading the whole conversation again. Three things used to change it every turn: the auto-context block (open editor and changed files, with `banditStealth.autoContextEnabled` on) sat inside the system prompt; skills and their tools were picked from the latest prompt only, so "fix the failing test" then "now explain it" dropped the testing skill; and the skill-writing guide came and went the same way. The auto-context block now rides in a `[Context for this message]` note just before your prompt, and skills, the skill guide and on-mention MCP servers stay on for the rest of the conversation once a prompt triggers them. Cloud providers that bill a repeated prompt start at the cached rate benefit the same way.
+
 ## 1.7.461 (2026-11-28)
 
 - **Opening your home folder no longer warns about your own settings.** With the home folder open as the workspace, its `.bandit` folder is `~/.bandit`, where your own Bandit settings live. host-kit read `~/.bandit/settings.json` twice there: once as your settings and again as an untrusted project file, so the extension warned `Bandit ignored part of .bandit/settings.json in "mark": permissions.allow`, and with the home folder trusted every hook would have run twice. Your `~/.bandit/settings.json` and `settings.local.json` now load once, in full, as your settings (host-kit 0.4.79). The home folder is recognised by any spelling of it: a symlink, different letter case, a trailing separator or a Windows 8.3 short name such as `C:\Users\HOMEUS~1`. Only the home folder itself: a project under it with its own `.bandit` folder stays untrusted until you trust it, and a project without one sees `~/.bandit/settings.json` only as your settings, as before.

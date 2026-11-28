@@ -49,6 +49,7 @@ import { buildSuggestionsPrompt, parseSuggestions, buildLessonPrompt, parseLesso
 import { addLesson } from '@burtson-labs/host-kit';
 import { runLegacyDirectStream } from '../agent/legacyDirectStream';
 import { composeAgentSystemPrompt } from '../agent/agentSystemPrompt';
+import { activationText, seedWithTurnContext, turnContextMessage } from '../agent/promptPrefix';
 import { buildFlushPendingEditDiffs } from '../agent/diffFlush';
 import { buildMaybeShowOllamaContextWarning } from '../agent/ollamaContextWarning';
 import { handleChatEvent, type ChatEventDeps } from '../agent/eventBridge/chatEvents';
@@ -2441,8 +2442,9 @@ export class BanditStealthViewProvider implements vscode.WebviewViewProvider, vs
       // Compose the system prompt the loop hands to the model AND the
       // string subagents inherit via parentPromptHolder. See
       // ../agent/agentSystemPrompt.ts for the layering rules.
-      const systemPrompt = await composeAgentSystemPrompt({
+      const { systemPrompt, turnContext } = await composeAgentSystemPrompt({
         userGoal,
+        activationText: activationText(this.conversation, userGoal),
         configuration,
         providerKind,
         model,
@@ -2610,11 +2612,10 @@ export class BanditStealthViewProvider implements vscode.WebviewViewProvider, vs
           role: entry.role as 'user' | 'assistant',
           content: typeof entry.content === 'string' ? entry.content : ''
         }));
-      // Ensure the current user turn is the last message the loop sees.
-      if (seedMessages.length === 0 || seedMessages[seedMessages.length - 1].content !== userGoal) {
-        seedMessages.push({ role: 'user', content: userGoal });
-      }
-      const result = await loop.runWithMessages(seedMessages, chat, systemPrompt, {
+      // The current user turn is the last message the loop sees; the turn's
+      // workspace context (when auto-context is on) goes just before it,
+      // not in the system prompt, so the prefix stays cacheable.
+      const result = await loop.runWithMessages(seedWithTurnContext(seedMessages, userGoal, turnContext), chat, systemPrompt, {
         messageTokenBudget,
         nativeTools,
         nativeToolFailureFallback,
@@ -2749,7 +2750,10 @@ export class BanditStealthViewProvider implements vscode.WebviewViewProvider, vs
     const allowInlineImages = this.canUseInlineImages(configuration, model);
     const messages: AIChatRequest['messages'] = [];
 
-    const systemPrompt = buildSystemPrompt({ providerKind, configuration, contextBlock, modelIdOverride: model, userGoal: lastUserEntry?.content });
+    // System prompt: byte-stable across turns. The skill guide triggers on
+    // any user prompt so far, and the per-turn workspace context goes in a
+    // message just before the latest prompt (agent/promptPrefix.ts).
+    const systemPrompt = buildSystemPrompt({ providerKind, configuration, modelIdOverride: model, userGoal: activationText(this.conversation, '') });
     if (systemPrompt) {
       messages.push({
         role: 'system',
@@ -2757,7 +2761,11 @@ export class BanditStealthViewProvider implements vscode.WebviewViewProvider, vs
       });
     }
 
+    const turnContext = turnContextMessage([contextBlock]);
     for (const entry of this.conversation) {
+      if (turnContext && entry === lastUserEntry) {
+        messages.push({ role: 'user', content: turnContext.content });
+      }
       messages.push({
         role: entry.role,
         content: this.buildMessageContent(entry, allowInlineImages)
