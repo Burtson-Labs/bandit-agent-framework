@@ -171,3 +171,41 @@ describe('resolveDefaultMaxIterations — per-model loop cap defaults', () => {
     expect(resolveDefaultMaxIterations('some-unknown-model')).toBe(20);
   });
 });
+
+describe('getModelCapabilities — Llama 3.x version prefixes do not fall into the 8k Llama 3 entry', () => {
+  // Found by the 2026-11-28 research benchmark: `llama3.3:70b-instruct-q6_K`
+  // matched the plain `llama3` profile (8192, no tools, small), so the CLI gave
+  // the 70B model a 16k window and the text-tools path. /api/show says 131072
+  // and `tools`, and the probe's result is (by design) not allowed to override
+  // a built-in match, so the table itself must know the newer versions.
+
+  it('llama3.3 is large, 128k, tools', () => {
+    for (const id of ['llama3.3', 'llama3.3:70b', 'llama3.3:70b-instruct-q6_K']) {
+      const caps = getModelCapabilities(id);
+      expect(caps.label, id).toBe('Llama 3.3');
+      expect(caps.contextWindow, id).toBe(131072);
+      expect(caps.supportsToolCalling, id).toBe(true);
+      expect(caps.tier, id).toBe('large');
+    }
+  });
+
+  it('llama3.2 (1B/3B) is small, 128k, tools; the vision variant keeps its own entry', () => {
+    const caps = getModelCapabilities('llama3.2:3b');
+    expect(caps.label).toBe('Llama 3.2');
+    expect(caps.contextWindow).toBe(131072);
+    expect(caps.supportsToolCalling).toBe(true);
+    expect(caps.tier).toBe('small');
+    expect(getModelCapabilities('llama3.2-vision:11b').label).toBe('Llama 3.2 Vision');
+  });
+
+  it('the original llama3 keeps its 8k, no-tools profile', () => {
+    const caps = getModelCapabilities('llama3:8b');
+    expect(caps.label).toBe('Llama 3');
+    expect(caps.contextWindow).toBe(8192);
+    expect(caps.supportsToolCalling).toBe(false);
+  });
+
+  it('vendor-prefixed Llama 3.3 reaches the same profile', () => {
+    expect(getModelCapabilities('meta-llama/Llama-3.3-70B-Instruct')).toEqual(getModelCapabilities('llama3.3'));
+  });
+});

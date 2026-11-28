@@ -176,9 +176,22 @@ const BUILT_IN_PROFILES: Array<{ prefix: string; caps: ModelCapabilities }> = [
   },
 
   // ── Llama 3.x (text only) ─────────────────────────────────────────────────
+  // Longer version prefixes first: the plain `llama3` entry below is the
+  // original 8k-context Llama 3 and must not swallow 3.1, 3.2 and 3.3, which
+  // all have 128k windows and native tool calling. Before 2026-11-28 it caught
+  // `llama3.3:70b` (the 70B research clusters host) and gave it an 8k window,
+  // the small tier and the text-tools path.
+  {
+    prefix: 'llama3.3',
+    caps: { contextWindow: 131072, supportsJsonMode: true, supportsToolCalling: true, supportsVision: false, tier: 'large', label: 'Llama 3.3' }
+  },
   {
     prefix: 'llama3.2-vision',
     caps: { contextWindow: 131072, supportsJsonMode: true, supportsToolCalling: false, supportsVision: true, tier: 'medium', label: 'Llama 3.2 Vision' }
+  },
+  {
+    prefix: 'llama3.2',
+    caps: { contextWindow: 131072, supportsJsonMode: true, supportsToolCalling: true, supportsVision: false, tier: 'small', label: 'Llama 3.2' }
   },
   {
     prefix: 'llama3.1',
