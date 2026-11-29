@@ -20,7 +20,8 @@ import {
   isPermissionMode,
   STASH_DASHBOARD_PATH,
   type PermissionMode,
-  type AutoApprovalLedger
+  type AutoApprovalLedger,
+  resolveSpawn
 } from '@burtson-labs/host-kit';
 import { getModelBehaviorProfile } from '@burtson-labs/stealth-core-runtime';
 import type { SessionStore } from './session';
@@ -56,8 +57,10 @@ function shortHomePath(value: string): string {
  */
 function fetchLatestVersion(): Promise<string | null> {
   return new Promise((resolve) => {
-    const proc = cp.spawn('npm', ['view', REGISTRY_PACKAGE, 'version'], {
-      shell: false,
+    // npm is npm.cmd on Windows; resolveSpawn runs it without a shell.
+    const plan = resolveSpawn('npm', ['view', REGISTRY_PACKAGE, 'version']);
+    const proc = cp.spawn(plan.file, plan.args, {
+      windowsVerbatimArguments: plan.windowsVerbatimArguments,
       stdio: ['ignore', 'pipe', 'pipe']
     });
     let out = '';
@@ -3332,8 +3335,10 @@ export const slashCommands: SlashCommand[] = [
         : ['npm', 'i', '-g', PACKAGE_NAME];
       process.stdout.write(c.dim('Running ') + c.cyan(upgradeCmd) + c.dim(' …\n'));
       const result = await new Promise<{ code: number | null; err?: string }>((resolve) => {
-        const proc = cp.spawn(bin, binArgs, {
-          shell: false,
+        let plan;
+        try { plan = resolveSpawn(bin, binArgs); } catch (err) { resolve({ code: null, err: (err as Error).message }); return; }
+        const proc = cp.spawn(plan.file, plan.args, {
+          windowsVerbatimArguments: plan.windowsVerbatimArguments,
           stdio: ['ignore', 'inherit', 'inherit']
         });
         proc.on('close', (code) => resolve({ code }));

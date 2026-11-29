@@ -415,7 +415,8 @@ async function main(): Promise<void> {
     //     bug we're guarding against: on Windows, npm-shipped tools
     //     are `.cmd` shims (`npm.cmd`, `npx.cmd`) which `cp.spawn(...,
     //     { shell: false })` can't resolve. CliToolExecutionContext now
-    //     sets `shell: process.platform === 'win32'`. We invoke `npm
+    //     resolves them via PATH + PATHEXT (host-kit resolveSpawn) and
+    //     runs them through an escaped cmd.exe line. We invoke `npm
     //     --version` here because:
     //       - it exercises the .cmd shim path on Windows runners
     //       - on POSIX it stays a normal exec and still works

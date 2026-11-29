@@ -14,7 +14,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as readline from 'readline';
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
+import { resolveSpawn } from '@burtson-labs/host-kit';
 
 const REPO = 'Burtson-Labs/bandit-agent-framework';
 const SCOPED_PKG = '@burtson-labs/bandit-stealth-cli';
@@ -100,11 +101,16 @@ function methodOf(realPath: string): 'binary' | 'npm' | 'unknown' {
 
 function versionOf(p: string): string | null {
   try {
-    const out = execFileSync(p, ['--version'], {
+    // p may be a bandit.cmd shim on Windows; resolveSpawn runs it shell-free.
+    const plan = resolveSpawn(p, ['--version']);
+    const r = spawnSync(plan.file, plan.args, {
+      windowsVerbatimArguments: plan.windowsVerbatimArguments,
       timeout: 7000,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     });
+    if (r.error || r.status !== 0) return null;
+    const out = r.stdout;
     const m = out.match(/(\d+\.\d+\.\d+(?:-[\w.]+)?)/);
     return m ? m[1] : out.trim() || null;
   } catch {
@@ -210,7 +216,11 @@ function removeInstall(install: BanditInstall): boolean {
     if (install.method === 'npm') {
       const pkg = npmPackageNameFor(install.realPath) ?? SCOPED_PKG;
       process.stdout.write(dim(`  running: npm uninstall -g ${pkg}\n`));
-      execFileSync('npm', ['uninstall', '-g', pkg], { stdio: 'inherit', shell: isWindows });
+      // npm is npm.cmd on Windows; resolveSpawn runs it without `shell`.
+      const plan = resolveSpawn('npm', ['uninstall', '-g', pkg]);
+      const r = spawnSync(plan.file, plan.args, { stdio: 'inherit', windowsVerbatimArguments: plan.windowsVerbatimArguments });
+      if (r.error) throw r.error;
+      if (r.status !== 0) throw new Error(`npm uninstall exited with ${r.status ?? r.signal}`);
     } else {
       // Binary / unknown: remove the bin entry (and its real target if separate).
       fs.rmSync(install.path, { force: true });

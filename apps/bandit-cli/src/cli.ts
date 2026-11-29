@@ -166,7 +166,7 @@ import {
   type SlashContext
 } from './slashCommands';
 import { openSlashPicker } from './slashPicker';
-import { writeInsightsReport } from '@burtson-labs/host-kit';
+import { writeInsightsReport, shellInvocation } from '@burtson-labs/host-kit';
 
 interface CliArgs {
   prompt: string | null;
@@ -5162,12 +5162,17 @@ async function repl(cwd: string, session: SessionStore, overrides: ConfigOverrid
             process.removeAllListeners('SIGINT');
             const noopSigint = () => undefined;
             process.on('SIGINT', noopSigint);
+            // `!<line>` is the user's own shell passthrough, so the shell
+            // is intentional: /bin/sh -c <line> (cmd.exe /d /s /c on
+            // Windows, where the old `shell: '/bin/sh'` didn't exist),
+            // with the line as one argument rather than `shell:` + string.
+            const shellPlan = shellInvocation(bashCmd);
             const exitCode = await new Promise<number>((resolve) => {
-              const child = spawn(bashCmd, {
+              const child = spawn(shellPlan.file, shellPlan.args, {
                 cwd,
-                shell: '/bin/sh',
                 stdio: 'inherit',
-                env: process.env
+                env: process.env,
+                windowsVerbatimArguments: shellPlan.windowsVerbatimArguments
               });
               child.on('exit', (code, signal) => {
                 resolve(typeof code === 'number' ? code : signal ? 130 : 1);

@@ -3,6 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as cp from 'child_process';
 import { filterGrepOutputByGlob, planGrepForGlob } from '@burtson-labs/agent-core';
+import { resolveSpawn, type SpawnPlan } from '@burtson-labs/host-kit';
 import type { ToolExecutionContext, ILanguageAdapterRegistry, UserInputRequest, UserInputResponse } from '@burtson-labs/agent-core';
 
 /** Expand leading `~` / `~/` to the user's home dir. Models often emit paths
@@ -306,20 +307,25 @@ export class CliToolExecutionContext implements ToolExecutionContext {
       let stdout = '';
       let stderr = '';
 
-      // On Windows, npm-shipped binaries are batch shims (`npx.cmd`,
-      // `npm.cmd`, `pnpm.cmd`, `tsc.cmd`, `yarn.cmd`). Node's spawn with
-      // `shell: false` cannot resolve those — it only spawns native
-      // executables — so calls to `npx ...` / `npm ...` return ENOENT
-      // and the agent surfaces "command not found" even though the
-      // tool is on the user's PATH. Setting `shell: true` on win32
-      // routes through `cmd.exe /d /s /c` which DOES resolve `.cmd` /
-      // `.bat` shims. We don't enable shell on POSIX because run_command
-      // already filters destructive shell metacharacters (BLOCKED_PATTERNS
-      // in core-tools) and we'd rather pass args verbatim to argv[].
-      const proc = cp.spawn(cmd, expandedArgs, {
+      // No shell, on any OS: args go to the program verbatim. On Windows,
+      // npm-shipped binaries are batch shims (`npx.cmd`, `npm.cmd`,
+      // `pnpm.cmd`, `tsc.cmd`) that CreateProcess can't start. This used
+      // to set `shell: process.platform === 'win32'`, which joined the
+      // model's args into a cmd.exe line unescaped, so an arg like
+      // `x & calc` ran a second program past the permission gate.
+      // resolveSpawn finds the program on PATH + PATHEXT; a .cmd/.bat runs
+      // through `cmd.exe /d /s /c` with every arg quoted and escaped.
+      let plan: SpawnPlan;
+      try {
+        plan = resolveSpawn(cmd, expandedArgs, { env: childEnv, cwd: expandedCwd });
+      } catch (err) {
+        resolve({ stdout: '', stderr: (err as Error).message, exitCode: 1 });
+        return;
+      }
+      const proc = cp.spawn(plan.file, plan.args, {
         cwd: expandedCwd,
-        shell: process.platform === 'win32',
-        env: childEnv
+        env: childEnv,
+        windowsVerbatimArguments: plan.windowsVerbatimArguments
       });
 
       const timer = setTimeout(() => {
@@ -447,10 +453,20 @@ export class CliToolExecutionContext implements ToolExecutionContext {
       let endedEarly = false;
       let resolved = false;
 
-      const proc = cp.spawn(cmd, expandedArgs, {
+      // Shell-free, same as runCommand (see resolveSpawn there).
+      const watchEnv: NodeJS.ProcessEnv = { ...process.env, ...(this.options.env ?? {}) };
+      let plan: SpawnPlan;
+      try {
+        plan = resolveSpawn(cmd, expandedArgs, { env: watchEnv, cwd: expandedCwd });
+      } catch (err) {
+        resolved = true;
+        resolve({ stdout: '', stderr: (err as Error).message, exitCode: 1, endedEarly: true });
+        return;
+      }
+      const proc = cp.spawn(plan.file, plan.args, {
         cwd: expandedCwd,
-        shell: process.platform === 'win32',
-        env: { ...process.env, ...(this.options.env ?? {}) }
+        env: watchEnv,
+        windowsVerbatimArguments: plan.windowsVerbatimArguments
       });
 
       const finish = (exitCode: number | null) => {
