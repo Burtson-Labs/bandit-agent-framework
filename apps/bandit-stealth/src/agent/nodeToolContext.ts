@@ -13,6 +13,7 @@ import * as path from 'path';
 import * as cp from 'child_process';
 import * as vscode from 'vscode';
 import { filterGrepOutputByGlob, planGrepForGlob } from '@burtson-labs/agent-core';
+import { resolveSpawn, type SpawnPlan } from '@burtson-labs/host-kit';
 import type { ToolExecutionContext, ILanguageAdapterRegistry, UserInputRequest, UserInputResponse } from '@burtson-labs/agent-core';
 
 export interface NodeToolContextOptions {
@@ -180,12 +181,21 @@ export class NodeToolExecutionContext implements ToolExecutionContext {
       let stdout = '';
       let stderr = '';
 
-      // Windows: route .cmd/.bat shims (npm, npx, pnpm, yarn, tsc)
-      // through cmd.exe — spawn(shell:false) can't resolve them.
-      const proc = cp.spawn(cmd, expandedArgs, {
+      // No shell. Windows .cmd/.bat shims (npm, npx, pnpm, yarn, tsc) are
+      // resolved through PATH + PATHEXT and run via an escaped cmd.exe line
+      // (host-kit resolveSpawn); the refusal above stays as a second layer.
+      const env = { ...process.env };
+      let plan: SpawnPlan;
+      try {
+        plan = resolveSpawn(cmd, expandedArgs, { env, cwd: expandedCwd });
+      } catch (err) {
+        resolve({ stdout: '', stderr: (err as Error).message, exitCode: 1 });
+        return;
+      }
+      const proc = cp.spawn(plan.file, plan.args, {
         cwd: expandedCwd,
-        shell: process.platform === 'win32',
-        env: { ...process.env }
+        env,
+        windowsVerbatimArguments: plan.windowsVerbatimArguments
       });
 
       const timer = setTimeout(() => {
