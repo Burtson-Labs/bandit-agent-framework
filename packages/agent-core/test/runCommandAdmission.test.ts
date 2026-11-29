@@ -104,6 +104,9 @@ describe('shell operators are refused before anything runs', () => {
     expect(shellOperatorRefusal(['show', 'HEAD:x', '>', '/tmp/x'])).toMatch(/write_file/);
     expect(shellOperatorRefusal(['-E', 'a|b', 'file.txt'])).toBeNull();
     expect(shellOperatorRefusal(['-c', 'import sys; print(1)'])).toBeNull();
+    // find's -exec list ends with a literal `;` or `+`.
+    expect(shellOperatorRefusal(['.', '-exec', 'rm', '{}', ';'], 'find')).toBeNull();
+    expect(shellOperatorRefusal(['.', '-exec', 'rm', '{}', ';'], 'ls')).toMatch(/NO shell/);
   });
 
   it('does not spawn a piped command and points at the filter params', async () => {

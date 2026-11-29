@@ -107,9 +107,12 @@ describe('manifest command tools — run_command allow-list applies', () => {
   it('exposes the same verdict run_command uses', () => {
     expect(runCommandRefusal('sh', ['-c', 'x'])).toMatch(/shell interpreter/);
     expect(runCommandRefusal('/usr/bin/python3', ['-c', 'print(1)'])).toBeNull();
-    // A `&&` chain is refused for needing a shell before any pattern check.
-    expect(runCommandRefusal('git', ['clean', '-f', '&&', 'rm', '-rf', '/'])).toMatch(/NO shell/);
-    expect(runCommandRefusal('git', ['clean', '-f', 'rm', '-rf', '/'])).toContain('blocked pattern');
+    // A destructive shape is named as such even inside a chain that could not
+    // run anyway; a harmless chain is refused for needing a shell.
+    expect(runCommandRefusal('git', ['clean', '-f', '&&', 'rm', '-rf', '/'])).toContain('blocked pattern');
+    expect(runCommandRefusal('git', ['status', '&&', 'git', 'log'])).toMatch(/NO shell/);
+    // find's -exec terminator is find's own token, not a shell operator.
+    expect(runCommandRefusal('find', ['.', '-name', '*.log', '-exec', 'wc', '-l', '{}', ';'])).toBeNull();
   });
 });
 

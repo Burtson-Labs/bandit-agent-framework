@@ -2470,8 +2470,15 @@ const SHELL_OPERATOR_TOKENS = new Set(['|', '||', '&&', ';', '>', '>>', '<', '<<
  * their permission card, so a command that cannot run is not something the
  * user is asked to approve (overnight 2026-11-29: seven such cards).
  */
-export function shellOperatorRefusal(argv: readonly string[]): string | null {
-  const ops = argv.filter((a) => SHELL_OPERATOR_TOKENS.has(a.trim()));
+export function shellOperatorRefusal(argv: readonly string[], program?: string): string | null {
+  // `find … -exec cmd {} ;` and `… {} +` end the -exec list with a literal
+  // token; with no shell there is nothing to escape, so they are find's own.
+  const findTerminators = commandBaseName(program ?? '') === 'find';
+  const ops = argv.filter((a) => {
+    const t = a.trim();
+    if (findTerminators && (t === ';' || t === '+')) {return false;}
+    return SHELL_OPERATOR_TOKENS.has(t);
+  });
   if (ops.length === 0) {return null;}
   const unique = [...new Set(ops)];
   const pipes = unique.some((o) => o === '|' || o === '||');
@@ -2499,14 +2506,17 @@ export function runCommandRefusal(
   const baseCmd = commandBaseName(cmd);
   const forbidden = forbiddenCommandReason(baseCmd);
   if (forbidden) {return forbidden;}
-  const operators = shellOperatorRefusal(args);
-  if (operators) {return operators;}
-  if (!ALLOWED_COMMANDS.has(baseCmd) && ctx?.commandAllowed?.(baseCmd, [baseCmd, ...args]) !== true) {
-    return rejectionMessage(baseCmd);
-  }
+  // Destructive shapes are named as such before anything else, even inside a
+  // chain that could not run anyway: the refusal the model (and the audit
+  // log) sees for `git clean -fdx && rm -rf /` is "blocked pattern".
   const fullCommand = [cmd, ...args].join(' ');
   for (const blocked of BLOCKED_PATTERNS) {
     if (blocked.test(fullCommand)) {return `Error: command contains a blocked pattern (${blocked.source})`;}
+  }
+  const operators = shellOperatorRefusal(args, baseCmd);
+  if (operators) {return operators;}
+  if (!ALLOWED_COMMANDS.has(baseCmd) && ctx?.commandAllowed?.(baseCmd, [baseCmd, ...args]) !== true) {
+    return rejectionMessage(baseCmd);
   }
   return null;
 }
@@ -2819,23 +2829,24 @@ const runCommandTool: AgentTool = {
       args.unshift(codeFlag, inlineCode);
       inlineCode = undefined;
     }
+    // Destructive shapes first, so `… && rm -rf /` is refused as the blocked
+    // pattern it is, not as a chain that merely needs a shell.
+    const fullCommand = `${cmd} ${args.join(' ')}`.trim();
+    for (const blocked of BLOCKED_PATTERNS) {
+      if (blocked.test(fullCommand)) {
+        return { output: `Error: command contains a blocked pattern (${blocked.source})`, isError: true };
+      }
+    }
     // A pipe, redirect or chain cannot work without a shell: refuse before
     // spawning, with the in-process alternative, instead of handing `|` to
     // the program and returning its confused error.
-    const operators = shellOperatorRefusal(args);
+    const operators = shellOperatorRefusal(args, baseCmd);
     if (operators) {return { output: operators, isError: true };}
 
     // Built in, or admitted by the host for this call (an approval, a
     // `run_command:<program>*` rule, the command sandbox).
     if (!ALLOWED_COMMANDS.has(baseCmd) && ctx.commandAllowed?.(baseCmd, [baseCmd, ...args]) !== true) {
       return { output: rejectionMessage(baseCmd), isError: true };
-    }
-
-    const fullCommand = `${cmd} ${args.join(' ')}`.trim();
-    for (const blocked of BLOCKED_PATTERNS) {
-      if (blocked.test(fullCommand)) {
-        return { output: `Error: command contains a blocked pattern (${blocked.source})`, isError: true };
-      }
     }
     // An interpreter with no script, no -c/-e and no module reads its program
     // from stdin; commands here get no stdin, so it exits 0 having run

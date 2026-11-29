@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.105
+
+- run_command refuses in a steadier order: a forbidden program first, then a blocked destructive pattern (so `git clean -fdx && rm -rf /` is "blocked pattern" even though the chain could not run), then a shell operator, then an unadmitted program. `find … -exec cmd {} ;` and `… {} +` are find's own terminators, not shell operators: `shellOperatorRefusal(argv, program)` takes the program for that. The Bandit CLI's patched copy already ran this order.
+
 ## 1.6.104
 
 From the 2026-11-28/29 overnight Bandit CLI session (23 permission cards in 90 minutes, an approved `ssh` still refused, a card that waited 10 hours) and the research benchmark.
