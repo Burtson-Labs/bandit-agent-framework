@@ -57,6 +57,11 @@ export interface ApplyGoalAnchorArgs {
   /** When true, compaction this iteration dropped >=25% of tokens OR
    * >=10k absolute. Overrides eligibility floor and refire gap. */
   aggressiveCompactionThisIteration: boolean;
+  /** True when compaction ran at all this iteration. */
+  compactedThisIteration?: boolean;
+  /** 'after-compaction' anchors only on an iteration where compaction
+   * ran; 'periodic' (default) keeps the eligibility and refire rules. */
+  policy?: 'periodic' | 'after-compaction';
   /** Mutable message log — anchor is pushed in place when fired. */
   messages: ToolLoopMessage[];
   /** Tool registry — read for the tool-list block when compaction is
@@ -82,6 +87,8 @@ export function applyGoalAnchorIfNeeded(args: ApplyGoalAnchorArgs): ApplyGoalAnc
     iteration,
     lastGoalAnchorIteration,
     aggressiveCompactionThisIteration,
+    compactedThisIteration,
+    policy,
     messages,
     registry,
     emit
@@ -90,12 +97,16 @@ export function applyGoalAnchorIfNeeded(args: ApplyGoalAnchorArgs): ApplyGoalAnc
   if (!originalGoal || hitLimit) {
     return { lastGoalAnchorIteration, anchored: false };
   }
+  if (policy === 'after-compaction' && !compactedThisIteration && !aggressiveCompactionThisIteration) {
+    return { lastGoalAnchorIteration, anchored: false };
+  }
 
   const messageTokens = messages.reduce((acc, m) => acc + (m.content?.length ?? 0), 0);
   const eligible = iteration >= 2 && messageTokens > 4000;
   const canRefire = lastGoalAnchorIteration >= 0
     && (iteration - lastGoalAnchorIteration) >= GOAL_ANCHOR_REFIRE_GAP;
   const shouldAnchor = aggressiveCompactionThisIteration
+    || policy === 'after-compaction'
     || (eligible && (lastGoalAnchorIteration < 0 || canRefire));
 
   if (!shouldAnchor) {

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.103
+
+- Compaction never summarizes its own placeholders. A tool result an earlier pass had already replaced with `[earlier run, N lines elided — summary: …]` was summarized again on every later pass, nesting the placeholder (`summary: [earlier run, 1 lines elided — summary: [earlier run…`), counting it as compacted and freeing nothing: in a 2026-11-28 session on bandit-logic-2 the last of four compactions "compacted" 168 messages and went from 100,042 to 95,150 tokens. Placeholders are now skipped, so each one is made from the original result once.
+- `applyCompactionIfNeeded` reports `compacted` (anything compacted this iteration) next to `aggressive`.
+- New loop option `goalAnchor: 'periodic' | 'after-compaction'`. `'periodic'` (default) keeps today's rules. `'after-compaction'` sends the "CURRENT TASK" anchor only on an iteration where compaction ran, which is when the model lost part of what it read; the periodic anchor fired 47 times in 27 turns of the same session. The Bandit CLI uses it for every model except small ones and small-context mode.
+
 ## 1.6.102
 
 - The raw-string envelope recovery of 1.6.101 reads every unparsed envelope in a reply, not only a reply with no readable call: `recoverRawStringToolCalls` pairs each `<tool_call>` with its closer in order and repairs the ones whose JSON did not parse, skipping those a finder already read. `findXmlBlocks` can pair the right tags around invalid JSON, so the skip set is the envelopes that parsed, not the ones seen. Bench 2026-11-28 (bandit-logic-2, native_tools.multi_file_doc_add): two `replace_range` calls in one reply, the second with raw newlines, and only the first ran; the model noticed two iterations later. `recoverRawStringToolCall` (singular) returns the first.

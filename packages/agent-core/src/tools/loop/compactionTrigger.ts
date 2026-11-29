@@ -49,18 +49,20 @@ export interface ApplyCompactionResult {
    * >=10,000 absolute tokens. The orchestrator uses this to override
    * the eligibility floor and refire gap on the goal-anchor injection. */
   aggressive: boolean;
+  /** True when anything was compacted this iteration. */
+  compacted?: boolean;
 }
 
 export function applyCompactionIfNeeded(args: ApplyCompactionArgs): ApplyCompactionResult {
   const { messages, tokenBudget, targetTokens, emit, iteration } = args;
 
   if (tokenBudget === undefined || tokenBudget <= 0 || !Number.isFinite(tokenBudget)) {
-    return { aggressive: false };
+    return { aggressive: false, compacted: false };
   }
 
   const report = compactToolMessages(messages, { tokenBudget, targetTokens });
   if (report.messagesCompacted === 0) {
-    return { aggressive: false };
+    return { aggressive: false, compacted: false };
   }
 
   emit('tool_loop:compacted', {
@@ -82,5 +84,5 @@ export function applyCompactionIfNeeded(args: ApplyCompactionArgs): ApplyCompact
   messages.length = 0;
   messages.push(...report.compacted);
 
-  return { aggressive };
+  return { aggressive, compacted: true };
 }

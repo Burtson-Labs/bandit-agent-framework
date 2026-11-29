@@ -80,6 +80,19 @@ function isToolResultMessage(msg: ToolLoopMessage): boolean {
 }
 
 /**
+ * A result an earlier pass already replaced with its placeholder. Summarizing
+ * it again wrapped the placeholder in another one ("[earlier run, 1 lines
+ * elided — summary: [earlier run, 1 lines elided — summary: …") on every pass,
+ * counted it as compacted and freed nothing (2026-11-28: the last of four
+ * compactions "compacted" 168 messages, 100,042 -> 95,150 tokens). Every
+ * placeholder is made from the original result once and then left alone.
+ */
+function isElidedToolResult(content: string): boolean {
+  const bodyStart = content.indexOf('>');
+  return bodyStart >= 0 && content.slice(bodyStart + 1).startsWith('[earlier run, ');
+}
+
+/**
  * Extract the tool name + first interesting line from a tool_result
  * envelope so the placeholder carries enough signal for the model to
  * know what it already saw.
@@ -158,7 +171,7 @@ export function compactToolMessages(
   // Index tool-result messages so we can decide which to summarize.
   const toolResultIndices: number[] = [];
   for (let i = 0; i < messages.length; i++) {
-    if (isToolResultMessage(messages[i])) {toolResultIndices.push(i);}
+    if (isToolResultMessage(messages[i]) && !isElidedToolResult(messages[i].content)) {toolResultIndices.push(i);}
   }
 
   // Greedy compaction (2026-05-06): summarize OLDEST tool results first

@@ -147,6 +147,16 @@ export interface ToolUseLoopOptions {
    */
   messageTokenTarget?: number;
   /**
+   * When the loop re-injects the turn's goal ("AUTOMATED HARNESS CHECK —
+   * CURRENT TASK"). 'periodic' (default): from the third iteration once the
+   * history passes 4,000 chars, again every 4 iterations, and after an
+   * aggressive compaction. 'after-compaction': only on an iteration where
+   * compaction ran, which is when the model has lost part of what it read.
+   * The periodic anchor fired 47 times in 27 turns of one session on a
+   * 1M-token model that never drifted (2026-11-28).
+   */
+  goalAnchor?: 'periodic' | 'after-compaction';
+  /**
    * Cooperative cancellation. When the host aborts this signal the loop
    * stops streaming the current iteration, skips remaining iterations,
    * and returns whatever has been gathered so far with `cancelled: true`
@@ -929,7 +939,7 @@ export class ToolUseLoop {
       // placeholders. The model still sees enough to avoid re-reading
       // files it already read. Aggressive-threshold rationale + the
       // why-trace live in loop/compactionTrigger.ts.
-      const { aggressive: aggressiveCompactionThisIteration } = applyCompactionIfNeeded({
+      const { aggressive: aggressiveCompactionThisIteration, compacted: compactedThisIteration } = applyCompactionIfNeeded({
         messages,
         tokenBudget: effectiveOptions.messageTokenBudget,
         targetTokens: effectiveOptions.messageTokenTarget,
@@ -949,6 +959,8 @@ export class ToolUseLoop {
         iteration: iterations,
         lastGoalAnchorIteration,
         aggressiveCompactionThisIteration,
+        compactedThisIteration: !!compactedThisIteration,
+        policy: effectiveOptions.goalAnchor,
         messages,
         registry: this.registry,
         emit
