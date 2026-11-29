@@ -22,6 +22,7 @@
  */
 
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { publishArtifact, emailShareLink, listArtifacts, deleteArtifact } from '@burtson-labs/host-kit';
 import { loadConfigFiles, resolveConfig } from '../config';
@@ -56,6 +57,72 @@ export function parseBriefArgs(argv: string[]): BriefArgs {
   }
   if (args.to.length === 0) args.to = [...DEFAULT_RECIPIENTS];
   return args;
+}
+
+/**
+ * Where the brief may read inputs from and write its HTML to: the repository
+ * it runs in (found by walking up from cwd to a `.git`, else cwd itself) and
+ * the temp directory the nightly job stages its outputs in (os.tmpdir(), and
+ * /tmp on POSIX). These paths come from argv, but argv in a cron job is
+ * assembled by scripts, so a path outside both is refused rather than read
+ * or overwritten.
+ */
+export function briefAllowedRoots(cwd: string = process.cwd()): string[] {
+  let repo = path.resolve(cwd);
+  for (let dir = repo; ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, '.git'))) { repo = dir; break; }
+    if (path.dirname(dir) === dir) break;
+  }
+  const roots = [repo, os.tmpdir()];
+  if (process.platform !== 'win32') roots.push('/tmp');
+  return [...new Set(roots.map(realpathLoose))];
+}
+
+/** Real path of the deepest existing ancestor, with the rest appended, so a
+ *  symlink inside an allowed root that points outside it is caught too. */
+function realpathLoose(p: string): string {
+  const abs = path.resolve(p);
+  const tail: string[] = [];
+  for (let cur = abs; ; cur = path.dirname(cur)) {
+    try {
+      return path.join(fs.realpathSync.native(cur), ...tail.reverse());
+    } catch {
+      if (path.dirname(cur) === cur) return abs;
+      tail.push(path.basename(cur));
+    }
+  }
+}
+
+function isInside(root: string, target: string): boolean {
+  const rel = path.relative(root, target);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+/**
+ * Resolve an operator-supplied brief path against cwd and return it, or throw
+ * when it lands outside every allowed root (after `..` and symlinks).
+ */
+export function confineBriefPath(
+  filePath: string,
+  label: string,
+  roots: readonly string[] = briefAllowedRoots(),
+  cwd: string = process.cwd(),
+): string {
+  const abs = path.resolve(cwd, filePath);
+  const real = realpathLoose(abs);
+  if (roots.some((root) => isInside(root, real))) return abs;
+  throw new Error(
+    `${label} path ${JSON.stringify(filePath)} resolves to ${real}, outside the allowed folders (${roots.join(', ')}). ` +
+    `Use a path inside the repository or the temp directory.`,
+  );
+}
+
+/** Check every path in the args up front, so a bad flag fails before any work. */
+export function validateBriefPaths(args: BriefArgs, roots: readonly string[] = briefAllowedRoots()): void {
+  if (args.evalJson) confineBriefPath(args.evalJson, '--eval-json', roots);
+  if (args.benchJson) confineBriefPath(args.benchJson, '--bench-json', roots);
+  if (args.baseline) confineBriefPath(args.baseline, '--baseline', roots);
+  confineBriefPath(args.out, '--out', roots);
 }
 
 /** Injectable network seams — the tests stub both, `--dry-run` skips both. */
@@ -138,7 +205,9 @@ export interface BriefResult {
  */
 function readJson<T>(filePath: string | undefined, label: string, notes: string[]): T | null {
   if (!filePath) return null;
-  const abs = path.isAbsolute(filePath) ? filePath : path.join(process.cwd(), filePath);
+  // Refused outright (throws), unlike a missing file: a path outside the
+  // repo/temp folders is an operator error, not a degraded night.
+  const abs = confineBriefPath(filePath, label);
   if (!fs.existsSync(abs)) {
     notes.push(`${label} not found at ${filePath} — omitted from this brief.`);
     return null;
@@ -187,7 +256,7 @@ export async function runBrief(args: BriefArgs, deps: BriefDeps, env: {
   const summary = summarizeBrief(input);
   const html = renderBriefHtml({ ...input, notes });
 
-  const outPath = path.isAbsolute(args.out) ? args.out : path.join(process.cwd(), args.out);
+  const outPath = confineBriefPath(args.out, '--out');
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, html, 'utf8');
   log(`brief html: ${outPath}`);
@@ -272,6 +341,12 @@ export async function runBrief(args: BriefArgs, deps: BriefDeps, env: {
 export async function main(): Promise<void> {
   const args = parseBriefArgs(process.argv.slice(2));
   const log = (line: string) => process.stdout.write(`${line}\n`);
+  try {
+    validateBriefPaths(args);
+  } catch (err) {
+    process.stderr.write(`bandit brief: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(2);
+  }
 
   const fileConfig = await loadConfigFiles(process.cwd());
   const resolved = resolveConfig(fileConfig, {});

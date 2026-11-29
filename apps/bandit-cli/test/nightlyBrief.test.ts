@@ -14,6 +14,9 @@ import { buildEvalJson } from '../src/__eval__/evalJson';
 import {
   parseBriefArgs,
   collectBriefInput,
+  confineBriefPath,
+  validateBriefPaths,
+  briefAllowedRoots,
   runBrief,
   DEFAULT_RECIPIENTS,
   type BriefDeps
@@ -277,6 +280,55 @@ describe('parseBriefArgs', () => {
   it('reads the input paths and the dry-run switch', () => {
     const a = parseBriefArgs(['--eval-json', 'e.json', '--bench-json', 'b.json', '--baseline', 'f.json', '--out', 'o.html', '--dry-run']);
     expect(a).toMatchObject({ evalJson: 'e.json', benchJson: 'b.json', baseline: 'f.json', out: 'o.html', dryRun: true });
+  });
+});
+
+// ---- path confinement ----
+
+describe('confineBriefPath', () => {
+  it('accepts paths inside an allowed root, relative or absolute', () => {
+    const root = fs.realpathSync(tmpdir());
+    expect(confineBriefPath('eval.json', 'x', [root], root)).toBe(path.join(root, 'eval.json'));
+    expect(confineBriefPath(path.join(root, 'sub', 'o.html'), 'x', [root], root)).toBe(path.join(root, 'sub', 'o.html'));
+    // a name that merely starts with dots is still inside
+    expect(confineBriefPath('..notparent.json', 'x', [root], root)).toBe(path.join(root, '..notparent.json'));
+  });
+
+  it('rejects .. traversal and absolute paths outside every root, with a clear error', () => {
+    const root = fs.realpathSync(tmpdir());
+    expect(() => confineBriefPath('../../etc/passwd', '--eval-json', [root], root)).toThrow(/--eval-json path .* outside the allowed folders/);
+    expect(() => confineBriefPath(path.parse(root).root + 'etc' + path.sep + 'passwd', '--baseline', [root], root)).toThrow(/outside the allowed folders/);
+  });
+
+  it('rejects a symlink inside the root that points outside it', () => {
+    const root = fs.realpathSync(tmpdir());
+    const outside = fs.realpathSync(tmpdir());
+    try {
+      fs.symlinkSync(outside, path.join(root, 'link'), 'dir');
+    } catch {
+      return; // no symlink permission (Windows without developer mode)
+    }
+    expect(() => confineBriefPath('link/secret.json', '--eval-json', [root], root)).toThrow(/outside/);
+  });
+
+  it('default roots cover the repo and the temp dir the nightly job uses', () => {
+    const roots = briefAllowedRoots();
+    expect(roots).toContain(fs.realpathSync(os.tmpdir()));
+    expect(roots.some((r) => fs.existsSync(path.join(r, '.git')))).toBe(true);
+  });
+
+  it('validateBriefPaths checks every flag before any work', () => {
+    const root = fs.realpathSync(tmpdir());
+    expect(() => validateBriefPaths({ out: 'o.html', to: [], dryRun: true, evalJson: path.join(root, 'e.json') }, [root])).toThrow(/--out/);
+    expect(() => validateBriefPaths({ out: path.join(root, 'o.html'), to: [], dryRun: true, benchJson: '/nowhere/b.json' }, [root])).toThrow(/--bench-json/);
+    expect(() => validateBriefPaths({ out: path.join(root, 'o.html'), to: [], dryRun: true }, [root])).not.toThrow();
+  });
+
+  it('runBrief refuses to write the HTML outside the allowed roots', async () => {
+    const outside = path.join(path.parse(process.cwd()).root, 'bandit-brief-should-not-exist', 'o.html');
+    await expect(runBrief({ out: outside, to: [], dryRun: true }, { publish: async () => ({ url: '' }), email: async () => ({ url: '', emailed: false }) }, { token: '', s3ApiBaseUrl: '', authBaseUrl: '' }))
+      .rejects.toThrow(/outside the allowed folders/);
+    expect(fs.existsSync(outside)).toBe(false);
   });
 });
 
