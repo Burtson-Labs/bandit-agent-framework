@@ -1,6 +1,7 @@
 import MarkdownIt from "markdown-it";
 import DOMPurify from "dompurify";
 import { REMOTE_CONTENT_TAGS, disableRemoteImages } from "@burtson-labs/agent-ui";
+import { safeHttpUrl } from "../marketplace/safeUrl";
 
 /**
  * Workbench-local markdown renderer that understands the same custom
@@ -44,7 +45,7 @@ const renderBanditTl = (raw: string): string | null => {
     const dur = formatDuration(data.durationMs);
     const clickable = status === "done" || status === "error";
     return (
-      `<div class="bandit-tl-row${clickable ? " bandit-tl-row--clickable" : ""}" data-status="${status}">` +
+      `<div class="bandit-tl-row${clickable ? " bandit-tl-row--clickable" : ""}" data-status="${escapeHtml(status)}">` +
       `<span class="bandit-tl-name">${name}</span>` +
       (primary ? `<span class="bandit-tl-arg">${primary}</span>` : "") +
       (status === "repeat" ? `<span class="bandit-tl-tag">already run</span>` : "") +
@@ -98,7 +99,7 @@ const renderBanditSearch = (raw: string): string | null => {
     .map(
       (r) =>
         `<li class="bandit-search__result">` +
-        `<a class="bandit-search__title" href="${escapeHtml(r.url)}" target="_blank" rel="noreferrer">${escapeHtml(r.title)}</a>` +
+        `<a class="bandit-search__title" href="${escapeHtml(safeHttpUrl(r.url) ?? "#")}" target="_blank" rel="noreferrer">${escapeHtml(r.title)}</a>` +
         `<span class="bandit-search__url">${escapeHtml(r.url)}</span>` +
         `<p class="bandit-search__snippet">${escapeHtml(r.snippet)}</p>` +
         `</li>`
@@ -150,7 +151,7 @@ const renderBanditFetch = (raw: string): string | null => {
     `<section class="bandit-fetch">` +
     `<header class="bandit-fetch__header">` +
     `<span class="bandit-fetch__label">web_fetch</span>` +
-    `<a class="bandit-fetch__url" href="${escapeHtml(data.url)}" target="_blank" rel="noreferrer">${escapeHtml(data.url)}</a>` +
+    `<a class="bandit-fetch__url" href="${escapeHtml(safeHttpUrl(data.url) ?? "#")}" target="_blank" rel="noreferrer">${escapeHtml(data.url)}</a>` +
     `</header>` +
     `<h4 class="bandit-fetch__title">${escapeHtml(data.title)}</h4>` +
     (data.publishedAt ? `<p class="bandit-fetch__meta">Published ${escapeHtml(data.publishedAt)}</p>` : "") +
@@ -291,10 +292,15 @@ const getReadmeRenderer = (): MarkdownIt => {
  * for them — falls back to the default code-block render for any
  * bandit-tagged fence, which is the safe behavior.
  */
+const README_URI = /^(?:(?:https?|mailto):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i;
+
 export const renderReadmeMarkdown = (content: string): string => {
   const rendered = getReadmeRenderer().render(content);
   return DOMPurify.sanitize(rendered, {
     ADD_ATTR: ["target", "rel"],
-    ADD_TAGS: ["details", "summary"]
+    ADD_TAGS: ["details", "summary"],
+    // Listing content is remote data: links and images may be http(s),
+    // mailto or relative only (DOMPurify's default list minus the rest).
+    ALLOWED_URI_REGEXP: README_URI
   });
 };

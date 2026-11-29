@@ -8,6 +8,14 @@ import banditLogoUrl from "../../../bandit-stealth/media/bandit-stealth.png";
 hljs.registerLanguage("typescript", typescript);
 hljs.registerLanguage("css", css);
 
+const escapeHtml = (s: string): string =>
+  s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
 interface WelcomeTabDef {
   id: string;
   label: string;
@@ -81,7 +89,16 @@ export function EditorPane() {
   // these snippets, but useMemo keeps a re-render from re-tokenizing.
   const highlightedLines = useMemo<string[] | null>(() => {
     if (activeTab.kind !== "code") {return null;}
-    const html = hljs.highlight(activeTab.content, { language: activeTab.language }).value;
+    // These lines go into dangerouslySetInnerHTML. hljs.highlight() escapes
+    // the source text itself (its output is only its own <span> markup);
+    // if it ever throws (unregistered language), fall back to escaping the
+    // raw text so the sink never sees unescaped content.
+    let html: string;
+    try {
+      html = hljs.highlight(activeTab.content, { language: activeTab.language }).value;
+    } catch {
+      html = escapeHtml(activeTab.content);
+    }
     return html.split("\n");
   }, [activeTab]);
 

@@ -11,6 +11,7 @@ import {
   formatBytes,
   formatDate
 } from "../marketplace/banditMeta";
+import { safeHttpUrl } from "../marketplace/safeUrl";
 import { renderReadmeMarkdown } from "../markdown/banditMarkdown";
 
 type MarketplaceTab = "details" | "features" | "changelog";
@@ -126,6 +127,17 @@ export function ExtensionsMarketplacePanel() {
   const [tab, setTab] = useState<MarketplaceTab>("details");
   const meta = banditExtensionMeta;
   const renderedReadme = useMemo(() => renderReadmeMarkdown(meta.readme), [meta.readme]);
+  // Untrusted listing data: only http(s) links render (see safeHttpUrl).
+  const resourceLinks = useMemo(() => {
+    const repo = safeHttpUrl(meta.repositoryUrl);
+    const candidates: Array<{ label: string; href: string | undefined }> = [
+      { label: "Homepage", href: safeHttpUrl(meta.homepage) },
+      { label: "Repository", href: repo },
+      { label: "Issues", href: safeHttpUrl(meta.bugsUrl) },
+      { label: `License · ${meta.license}`, href: repo ? safeHttpUrl(`${repo.replace(/\/$/, "")}/blob/main/LICENSE`) : undefined }
+    ];
+    return candidates.filter((c): c is { label: string; href: string } => c.href !== undefined);
+  }, [meta.homepage, meta.repositoryUrl, meta.bugsUrl, meta.license]);
 
   return (
     <section className="ide__editor ide__editor--marketplace">
@@ -282,30 +294,13 @@ export function ExtensionsMarketplacePanel() {
             <section className="ext-rail-card">
               <h3>Resources</h3>
               <ul className="ext-resources">
-                <li>
-                  <a href={meta.homepage} target="_blank" rel="noreferrer">
-                    Homepage <ArrowTopRightOnSquareIcon aria-hidden="true" />
-                  </a>
-                </li>
-                <li>
-                  <a href={meta.repositoryUrl} target="_blank" rel="noreferrer">
-                    Repository <ArrowTopRightOnSquareIcon aria-hidden="true" />
-                  </a>
-                </li>
-                <li>
-                  <a href={meta.bugsUrl} target="_blank" rel="noreferrer">
-                    Issues <ArrowTopRightOnSquareIcon aria-hidden="true" />
-                  </a>
-                </li>
-                <li>
-                  <a
-                    href={`${meta.repositoryUrl}/blob/main/LICENSE`}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    License · {meta.license} <ArrowTopRightOnSquareIcon aria-hidden="true" />
-                  </a>
-                </li>
+                {resourceLinks.map((link) => (
+                  <li key={link.label}>
+                    <a href={link.href} target="_blank" rel="noopener noreferrer">
+                      {link.label} <ArrowTopRightOnSquareIcon aria-hidden="true" />
+                    </a>
+                  </li>
+                ))}
               </ul>
             </section>
           </aside>

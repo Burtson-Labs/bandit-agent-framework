@@ -38,8 +38,19 @@
     for (var i = a.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)); var t = a[i]; a[i] = a[j]; a[j] = t; }
     return a;
   }
+  // Every value interpolated into innerHTML goes through esc(); the only
+  // unescaped pieces are this file's own string literals and ICONS markup.
   function esc(s) {
-    return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; });
+    return String(s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; });
+  }
+  // Image URLs: same-site relative paths, https, or an inline raster
+  // data:image/{png,jpeg,gif,webp};base64 (build.mjs inlines the logo that
+  // way). Never javascript: or an SVG data URI.
+  function safeImgSrc(u, fallback) {
+    u = typeof u === "string" ? u.trim() : "";
+    if (/^(?:\.{0,2}\/)[^:]*$/.test(u) || /^https:\/\//i.test(u) ||
+        /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+\/=]+$/.test(u)) return u;
+    return fallback;
   }
 
   // Inline Lucide icons (ISC-licensed). No bundler on this page, so the paths
@@ -114,7 +125,7 @@
     root.innerHTML =
       '<div class="quiz-card' + (MODE === "hard" ? " quiz-hard-card" : "") + '">' +
         '<div class="quiz-progress"><span style="width:' + (idx / N * 100) + '%"></span></div>' +
-        '<p class="quiz-eyebrow">' + (MODE === "hard" ? icon("star") + " Expert &middot; " : "") + 'Question ' + (idx + 1) + ' of ' + N + ' &middot; ' + q.prompt + '</p>' +
+        '<p class="quiz-eyebrow">' + (MODE === "hard" ? icon("star") + " Expert &middot; " : "") + 'Question ' + (idx + 1) + ' of ' + N + ' &middot; ' + esc(q.prompt) + '</p>' +
         '<p class="quiz-def' + (q.kind === "def" ? " quiz-term" : "") + '">' + esc(q.sub) + '</p>' +
         '<div class="quiz-options' + (q.kind === "def" ? " quiz-options-long" : "") + '">' +
           q.options.map(function (o, i) { return '<button class="quiz-opt" data-i="' + i + '">' + esc(o) + '</button>'; }).join("") +
@@ -164,7 +175,7 @@
     root.innerHTML =
       '<div class="quiz-result">' +
         '<div class="certificate' + (expert ? " expert" : "") + '"><div class="cert-inner">' +
-          '<img class="cert-logo" src="' + (window.QUIZ_LOGO || "./assets/stealth-tile-256.png") + '" alt="">' +
+          '<img class="cert-logo" src="' + esc(safeImgSrc(window.QUIZ_LOGO, "./assets/stealth-tile-256.png")) + '" alt="">' +
           '<p class="cert-kicker">Bandit Agent Framework' + (expert ? " &middot; Expert" : "") + '</p>' +
           '<p class="cert-title">' + esc(cfg.title) + '</p>' +
           '<p class="cert-awarded">awarded to</p>' +
@@ -213,11 +224,12 @@
   }
   function loadLogo() {
     return new Promise(function (res) {
-      if (!window.QUIZ_LOGO) return res(null);
+      var src = safeImgSrc(window.QUIZ_LOGO, null);
+      if (!src) return res(null);
       var img = new Image();
       img.onload = function () { res(img); };
       img.onerror = function () { res(null); };
-      img.src = window.QUIZ_LOGO;
+      img.src = src;
     });
   }
   function roundRect(x, rx, ry, w, h, r) {
