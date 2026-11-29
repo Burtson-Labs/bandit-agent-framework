@@ -72,10 +72,32 @@ describe('recoverRawStringToolCall', () => {
     expect(parseToolCalls(envelope(`{"name":"ls","params":{"path":"a"b"}}`))).toHaveLength(0);
   });
 
-  it('leaves a bare opener and two envelopes alone', () => {
+  it('leaves a bare opener alone', () => {
     expect(recoverRawStringToolCall('Done.<tool_call>')).toBeNull();
-    const two = `<tool_call>{"name":"write_file","params":{"path":"a","content":"x"y"}}</tool_call><tool_call>{"name":"write_file","params":{"path":"b","content":"z"}}</tool_call>`;
-    expect(recoverRawStringToolCall(two)).toBeNull();
+    expect(parseToolCalls('All done, no further tool calls are needed.<tool_call>')).toHaveLength(0);
+  });
+
+  it('keeps a well-formed envelope and repairs the raw one beside it', () => {
+    // bandit-logic-2 (2026-11-28) documented two C# files with two replace_range
+    // calls in one reply; the second had raw newlines and was dropped.
+    const two =
+      `Adding XML documentation comments to both controllers now.\n` +
+      `<tool_call>${JSON.stringify({ name: 'replace_range', params: { path: 'src/A.cs', start_line: '5', end_line: '7', content: '/// <summary>\n/// A\n/// </summary>' } })}</tool_call>\n` +
+      `<tool_call>{"name":"replace_range","params":{"path":"src/B.cs","start_line":"5","end_line":"7","content":"/// <summary>\n/// Says "ok".\n/// </summary>"}}</tool_call>`;
+    const calls = parseToolCalls(two);
+    expect(calls.map((c) => c.params.path)).toEqual(['src/A.cs', 'src/B.cs']);
+    expect(calls[0].params.content).toBe('/// <summary>\n/// A\n/// </summary>');
+    expect(calls[1].params.content).toBe('/// <summary>\n/// Says "ok".\n/// </summary>');
+    expect(calls[1].params.start_line).toBe('5');
     expect(looksLikeAttemptedToolCall(two)).toBe(true);
+  });
+
+  it('repairs two raw envelopes in one reply', () => {
+    const two = `<tool_call>{"name":"write_file","params":{"path":"a","content":"x"y"}}</tool_call>\n<tool_call>{"name":"write_file","params":{"path":"b","content":"line 1\nline "2""}}</tool_call>`;
+    const calls = parseToolCalls(two);
+    expect(calls.map((c) => [c.params.path, c.params.content])).toEqual([
+      ['a', 'x"y'],
+      ['b', 'line 1\nline "2"'],
+    ]);
   });
 });

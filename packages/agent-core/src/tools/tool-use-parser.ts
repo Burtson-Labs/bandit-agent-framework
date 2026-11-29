@@ -162,6 +162,10 @@ function stripFencedCode(text: string): string {
 export function parseToolCalls(text: string): ParsedToolCall[] {
   const results: ParsedToolCall[] = [];
   const seen = new Set<string>();
+  // Envelopes whose JSON parsed. `seen` also holds the ones that failed to
+  // parse (findXmlBlocks can pair the right tags around invalid JSON), and
+  // those are exactly what the raw-string recovery below is for.
+  const parsedRaws = new Set<string>();
 
   const consume = (block: { raw: string; inner: string }): void => {
     if (seen.has(block.raw)) {return;}
@@ -212,6 +216,7 @@ export function parseToolCalls(text: string): ParsedToolCall[] {
         params[k] = typeof v === 'string' ? v : JSON.stringify(v);
       }
       results.push({ name: parsed.name, params, raw: block.raw });
+      parsedRaws.add(block.raw);
     } catch {
       // Malformed JSON — skip.
     }
@@ -246,11 +251,16 @@ export function parseToolCalls(text: string): ParsedToolCall[] {
   if (results.length === 0) {
     for (const b of findPythonicBlocks(masked)) {consume(b);}
   }
-  // Last resort: one envelope whose long string value was written raw
-  // (newlines, unescaped quotes), so no finder saw a JSON object at all.
-  if (results.length === 0 && looksLikeAttemptedToolCall(text)) {
-    const recovered = recoverRawStringToolCall(text);
-    if (recovered) {results.push(recovered);}
+  // Last resort: envelopes whose long string value was written raw (newlines,
+  // unescaped quotes), so the brace walk never saw a JSON object. Envelopes
+  // the finders already read are skipped by their exact text; a reply with one
+  // good call and one raw one keeps both (bandit-logic-2 wrote two
+  // replace_range calls in one reply and lost the second, 2026-11-28).
+  if (looksLikeAttemptedToolCall(text)) {
+    for (const call of recoverRawStringToolCalls(text, parsedRaws)) {
+      seen.add(call.raw);
+      results.push(call);
+    }
   }
   return results;
 }
@@ -272,22 +282,41 @@ const RAW_TEXT_PARAMS = ['content', 'replace', 'patch', 'new_text', 'text', 'bod
  * value. Earlier parameters (`path`) must still parse as JSON; otherwise
  * nothing is recovered and the retry nudge stays the answer.
  *
- * Only one envelope is read (a second opener before the closer means two
- * calls, which cannot be split without the quotes). A bare opener with no
- * closer is left alone (danglingToolCallOpener.test.ts).
+ * Envelopes are paired opener to the next closer, in order; one whose raw
+ * text is in `skip` (already read by a finder) is left alone, and so is a
+ * bare opener with no closer (danglingToolCallOpener.test.ts).
  */
-export function recoverRawStringToolCall(text: string): ParsedToolCall | null {
+export function recoverRawStringToolCalls(
+  text: string,
+  skip: ReadonlySet<string> = new Set()
+): ParsedToolCall[] {
   const opener = '<tool_call>';
   const closer = '</tool_call>';
-  const open = text.indexOf(opener);
-  const close = text.lastIndexOf(closer);
-  if (open < 0 || close < 0 || close <= open) {return null;}
-  const secondOpen = text.indexOf(opener, open + opener.length);
-  if (secondOpen !== -1 && secondOpen < close) {return null;}
-  const inner = text.slice(open + opener.length, close).trim();
-  const repaired = repairRawStringEnvelope(inner);
-  if (!repaired) {return null;}
-  return { ...repaired, raw: text.slice(open, close + closer.length) };
+  const out: ParsedToolCall[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const open = text.indexOf(opener, i);
+    if (open < 0) {break;}
+    const close = text.indexOf(closer, open + opener.length);
+    if (close < 0) {break;}
+    const nextOpen = text.indexOf(opener, open + opener.length);
+    if (nextOpen !== -1 && nextOpen < close) {
+      // A bare opener followed by a real envelope: read from the real one.
+      i = nextOpen;
+      continue;
+    }
+    const raw = text.slice(open, close + closer.length);
+    i = close + closer.length;
+    if (skip.has(raw)) {continue;}
+    const repaired = repairRawStringEnvelope(text.slice(open + opener.length, close).trim());
+    if (repaired) {out.push({ ...repaired, raw });}
+  }
+  return out;
+}
+
+/** The first envelope `recoverRawStringToolCalls` reads, or null. */
+export function recoverRawStringToolCall(text: string): ParsedToolCall | null {
+  return recoverRawStringToolCalls(text)[0] ?? null;
 }
 
 function repairRawStringEnvelope(inner: string): { name: string; params: Record<string, string> } | null {
@@ -423,7 +452,7 @@ export function hasToolCalls(text: string): boolean {
   const masked = stripFencedCode(text);
   if (findBareJsonBlocks(masked).length > 0) {return true;}
   if (findPythonicBlocks(masked).length > 0) {return true;}
-  if (looksLikeAttemptedToolCall(text) && recoverRawStringToolCall(text) !== null) {return true;}
+  if (looksLikeAttemptedToolCall(text) && recoverRawStringToolCalls(text).length > 0) {return true;}
   return false;
 }
 

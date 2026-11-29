@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.102
+
+- The raw-string envelope recovery of 1.6.101 reads every unparsed envelope in a reply, not only a reply with no readable call: `recoverRawStringToolCalls` pairs each `<tool_call>` with its closer in order and repairs the ones whose JSON did not parse, skipping those a finder already read. `findXmlBlocks` can pair the right tags around invalid JSON, so the skip set is the envelopes that parsed, not the ones seen. Bench 2026-11-28 (bandit-logic-2, native_tools.multi_file_doc_add): two `replace_range` calls in one reply, the second with raw newlines, and only the first ran; the model noticed two iterations later. `recoverRawStringToolCall` (singular) returns the first.
+
 ## 1.6.101
 
 - The false-tool-absence corrector no longer fires for a tool the model already called this turn, and a `git_*` tool call counts as a git attempt for the shell probe. Seen 2026-11-28 in the behaviour eval: `git_log(repo_path=<missing dir>)` failed, the model's honest final answer said it "couldn't run `git log`", the spaced form matched the registered `git_log`, and the corrector pushed the model to retry the same failing call (one more model round, the same error, and a doubled answer). `detectFalseToolAbsence` takes the set of tools called this turn as a fourth argument; the loop keeps that set next to `attemptedShellCommands`.
