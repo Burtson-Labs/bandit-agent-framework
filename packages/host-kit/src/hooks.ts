@@ -23,6 +23,7 @@ import * as os from 'os';
 import type { SecurityGuardSettings } from './securityGuard';
 import { mkdirInProjectBandit } from './projectDir';
 import { isHomeFolder } from './homeFolder';
+import { shellInvocation } from './spawnCommand';
 import { isWorkspaceTrusted, loadUserGrants, rememberUserGrant } from './workspaceTrust';
 
 export type HookEvent = 'PreToolUse' | 'PostToolUse' | 'Stop';
@@ -282,7 +283,16 @@ function runShell(command: string, cwd: string, timeoutMs: number): Promise<Hook
     // streams) never fires until they exit naturally and the "timeout" is a
     // no-op for any hook that spawns children (caught by CI on Linux: a
     // 200ms-timeout `sleep 5` hook ran the full 5s).
-    const proc = cp.spawn(command, { cwd, shell: true, env: { ...process.env }, detached: process.platform !== 'win32' });
+    // Hook commands are shell lines from settings.json (trusted settings only),
+    // so the shell is intentional: named explicitly, line as one argument.
+    const env = { ...process.env };
+    const plan = shellInvocation(command, { env });
+    const proc = cp.spawn(plan.file, plan.args, {
+      cwd,
+      env,
+      windowsVerbatimArguments: plan.windowsVerbatimArguments,
+      detached: process.platform !== 'win32',
+    });
     const killTree = (signal: NodeJS.Signals): void => {
       try {
         if (process.platform !== 'win32' && proc.pid) process.kill(-proc.pid, signal);

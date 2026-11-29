@@ -100,6 +100,17 @@ export {
   type SandboxExecResult,
   type SandboxConfig,
 } from './sandbox';
+// Shell-free spawning: argv spawns resolve Windows .cmd/.bat shims through
+// PATH + PATHEXT with cmd.exe escaping; intentional shell lines name the shell.
+export {
+  resolveSpawn,
+  shellInvocation,
+  resolveWindowsExecutable,
+  escapeCmdArgument,
+  escapeCmdCommand,
+  type SpawnPlan,
+  type SpawnResolveOptions,
+} from './spawnCommand';
 // Remote control: the local-runner ↔ gateway transport + live-session driver.
 // Host-agnostic (only fetch + ReadableStream), so BOTH the CLI and the VS Code
 // extension import the SAME RemoteSession — one proven mechanism, not two copies.

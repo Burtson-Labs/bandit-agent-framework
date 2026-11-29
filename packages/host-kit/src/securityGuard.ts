@@ -47,7 +47,7 @@ const WRITE_TOOLS = new Set(['write_file', 'apply_edit', 'replace_range', 'apply
  * these is not an ordinary edit — it rewrites the permission boundary itself:
  *
  *  - `.bandit/settings.json` / `.bandit/settings.local.json` hold `hooks`
- *    (shell commands the host runs via `spawn(cmd, {shell:true})` on every
+ *    (shell command lines the host runs through `/bin/sh -c` / `cmd.exe /c` on every
  *    tool call) and `permissions.allow`. An agent that can write this file can
  *    grant itself `run_command:*` — or execute arbitrary shell on the next
  *    tool call — without the permission gate ever firing.

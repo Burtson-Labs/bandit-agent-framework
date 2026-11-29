@@ -20,6 +20,8 @@
  * than silently running on the host.
  */
 
+import { shellInvocation } from './spawnCommand';
+
 export interface SandboxExecOptions {
   /** Working directory for the command (inside the sandbox's mounted workspace). */
   cwd?: string;
@@ -72,11 +74,16 @@ export class LocalSandboxExecutor implements SandboxExecutor {
 
   async exec(command: string, opts: SandboxExecOptions = {}): Promise<SandboxExecResult> {
     const { spawn } = await import('child_process');
+    // The executor's contract is a command LINE (the microVM backend stages it
+    // as run.sh), so the shell is intentional here. It is named explicitly,
+    // with the line as one argument, instead of `shell: true`.
+    const env = { ...process.env, ...(opts.env ?? {}) };
+    const plan = shellInvocation(command, { env });
     return new Promise<SandboxExecResult>((resolve) => {
-      const child = spawn(command, {
-        shell: true,
+      const child = spawn(plan.file, plan.args, {
         cwd: opts.cwd,
-        env: { ...process.env, ...(opts.env ?? {}) },
+        env,
+        windowsVerbatimArguments: plan.windowsVerbatimArguments,
       });
       let stdout = '';
       let stderr = '';
