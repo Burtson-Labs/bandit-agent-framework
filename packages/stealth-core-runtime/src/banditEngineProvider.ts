@@ -12,6 +12,7 @@ import {
   DEFAULT_STREAM_WARN_MS,
   readWithIdleTimeout
 } from './streamIdleTimeout';
+import { RoutingNoticeTracker } from './gatewayRoutingNotice';
 
 export interface ChatProvider {
   chat(request: AIChatRequest): AsyncIterable<AIChatResponse>;
@@ -845,13 +846,19 @@ function createDirectBanditProvider(
             console.warn('[banditEngineProvider] gateway stripped tools[] this turn (qwen3.6 parser workaround).');
           }
 
+          // Routing disclosure (gatewayRoutingNotice.ts): announced to the
+          // host's listeners before the content it applies to.
+          const notices = new RoutingNoticeTracker(response.headers);
+
           if (payload.stream) {
-            yield* streamBanditResponse(response);
+            yield* streamBanditResponse(response, notices);
           } else {
             const data = (await response.json()) as BanditResponseBody;
             if (data.error?.message) {
               throw new Error(data.error.message);
             }
+            notices.observe(data, 'body');
+            notices.flushHeader();
             const text = extractTextFromBanditResponse(data);
             const thinking = typeof data.choices?.[0]?.message?.thinking === 'string'
               ? data.choices[0].message.thinking
@@ -1231,7 +1238,10 @@ interface BanditStreamChunk {
   } | string;
 }
 
-async function* streamBanditResponse(response: Response): AsyncGenerator<AIChatResponse> {
+async function* streamBanditResponse(
+  response: Response,
+  notices?: RoutingNoticeTracker
+): AsyncGenerator<AIChatResponse> {
   const body = response.body;
   if (!body) {
     throw new Error('Bandit response did not include a readable stream.');
@@ -1324,6 +1334,7 @@ async function* streamBanditResponse(response: Response): AsyncGenerator<AIChatR
     }
 
     if (payload === '[DONE]') {
+      notices?.flushHeader();
       const responses: AIChatResponse[] = [];
       if (!emittedDone) {
         emittedDone = true;
@@ -1346,9 +1357,13 @@ async function* streamBanditResponse(response: Response): AsyncGenerator<AIChatR
         };
       }
 
+      notices?.observe(chunk, 'stream');
       const text = stripBase64BlobsInline(readChunkText(chunk));
       const thinking = readChunkThinking(chunk);
       if (text || thinking) {
+        // An older gateway sends only the header: show it before the first
+        // content, unless a chunk carried the (preferred) notice already.
+        notices?.flushHeader();
         responses.push({
           message: {
             content: text,
@@ -1360,6 +1375,7 @@ async function* streamBanditResponse(response: Response): AsyncGenerator<AIChatR
       }
 
       if (isDoneChunk(chunk)) {
+        notices?.flushHeader();
         if (!emittedDone) {
           emittedDone = true;
           responses.push({ message: { content: '', role: 'assistant' }, done: true });
@@ -1397,10 +1413,23 @@ async function* streamBanditResponse(response: Response): AsyncGenerator<AIChatR
       buffer = lines.pop() ?? '';
     }
 
-    for (const rawLine of lines) {
-      const parsed = parseLine(rawLine);
+    for (let i = 0; i < lines.length; i++) {
+      const parsed = parseLine(lines[i]);
       if (parsed.error) {
         throw parsed.error;
+      }
+      if (parsed.done && notices) {
+        // A late notice (`fallback-model`) can follow the finish_reason chunk
+        // in the same read; announce it before the stream ends.
+        for (const rest of [...lines.slice(i + 1), buffer]) {
+          const restPayload = rest.trim().replace(/^data:/, '').trim();
+          if (!restPayload.startsWith('{')) {continue;}
+          try {
+            notices.observe(JSON.parse(restPayload), 'stream');
+          } catch {
+            // Not JSON; nothing to announce.
+          }
+        }
       }
       for (const responseChunk of parsed.responses) {
         yield responseChunk;
@@ -1415,6 +1444,7 @@ async function* streamBanditResponse(response: Response): AsyncGenerator<AIChatR
     }
   }
 
+  notices?.flushHeader();
   if (!emittedDone) {
     yield { message: { content: '', role: 'assistant' }, done: true };
   }

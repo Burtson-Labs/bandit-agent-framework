@@ -38,6 +38,16 @@ interface GatewayModelInfo {
   cloud?: boolean;
   available?: boolean;
   recommendedMaxIterations?: number;
+  servedBy?: { backend?: unknown; model?: unknown; label?: unknown } | null;
+  routedLocally?: boolean;
+  unavailableReason?: string;
+}
+
+/** What the gateway would serve this caller for an alias right now. */
+export interface GatewayServedBy {
+  backend?: string;
+  model?: string;
+  label?: string;
 }
 
 export interface GatewayCatalogEntry {
@@ -45,6 +55,27 @@ export interface GatewayCatalogEntry {
   caps: ModelCapabilities;
   available: boolean;
   recommendedMaxIterations?: number;
+  /** What this caller would be served right now (routing disclosure). */
+  servedBy?: GatewayServedBy;
+  /** True when the alias normally runs on Bandit Cloud for this caller's
+   *  route but would be answered by the local model now. */
+  routedLocally?: boolean;
+  /** One line explaining `available: false`. Advisory: the gateway still
+   *  serves the alias if asked, so pickers show it without blocking. */
+  unavailableReason?: string;
+}
+
+function readServedBy(raw: GatewayModelInfo['servedBy']): GatewayServedBy | undefined {
+  if (!raw || typeof raw !== 'object') {return undefined;}
+  const pick = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+  const out: GatewayServedBy = {};
+  const backend = pick(raw.backend);
+  const model = pick(raw.model);
+  const label = pick(raw.label);
+  if (backend) {out.backend = backend;}
+  if (model) {out.model = model;}
+  if (label) {out.label = label;}
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function normalizeTier(raw: unknown, contextWindow: number): ModelTier {
@@ -72,12 +103,19 @@ export function catalogEntryToCapabilities(model: GatewayModelInfo): GatewayCata
     : typeof model.contextLength === 'number' && model.contextLength > 0
       ? model.contextLength
       : 8192;
+  const servedBy = readServedBy(model.servedBy);
+  const unavailableReason = typeof model.unavailableReason === 'string' && model.unavailableReason.trim()
+    ? model.unavailableReason.replace(/[\r\n]+/g, ' ').trim()
+    : undefined;
   return {
     id,
     available: model.available !== false,
     recommendedMaxIterations: typeof model.recommendedMaxIterations === 'number'
       ? model.recommendedMaxIterations
       : undefined,
+    ...(servedBy ? { servedBy } : {}),
+    ...(typeof model.routedLocally === 'boolean' ? { routedLocally: model.routedLocally } : {}),
+    ...(unavailableReason ? { unavailableReason } : {}),
     caps: {
       contextWindow,
       // The catalog has no json-mode field; every hosted model that supports
