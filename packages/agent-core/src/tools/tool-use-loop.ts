@@ -482,9 +482,14 @@ export class ToolUseLoop {
     // per-iteration) so the model genuinely exhausts its attempts
     // before we give up.
     let parseRetries = 0;
+    // The model emitted an edit tool call (write_file, apply_edit, ...) that
+    // did not parse. From then on a "done" with no edit landed is a false
+    // completion whatever the goal's wording (the model showed its intent).
+    let editToolCallFailedToParse = false;
     let fakeToolResultRetries = 0;
     let toolAbsenceCorrectionsFired = 0;
     const attemptedShellCommands = new Set<string>();
+    const toolsCalledThisTurn = new Set<string>();
     let toolErrorRecoveryFired = 0;
     let lastIterationHadToolError = false;
     let lastToolErrorOutputs: string[] = [];
@@ -786,7 +791,10 @@ export class ToolUseLoop {
       /(?:verified|confirmed) (?:via|with|by running)\s+(?:the\s+)?(?:linter|tests?|build|tsc|eslint)/i,
       /(?:critical errors?|lint(?:ing)? errors?|warnings?|issues?) (?:dropped|went|reduced) (?:from\s+)?\d+\+?\s*(?:to|→)\s*\d+/i,
       // "Successfully" + past-tense action is the most common new shape.
-      /successfully\s+(?:fixed|resolved|removed|eliminated|cleaned|converted|implemented|verified|completed|applied|updated|patched)/i
+      /successfully\s+(?:fixed|resolved|removed|eliminated|cleaned|converted|implemented|verified|completed|applied|updated|patched)/i,
+      // "answers written to `docs/QA.md`", "saved to notes.txt": a named file
+      // the turn never touched (bandit-logic-2, bench ts-repo-qa 2026-11-28).
+      /\b(?:written|saved|created|added|placed|put)\s+(?:to|at|in|into)\s+`?[\w\-./]+\.(?:md|txt|json|ts|tsx|js|jsx|py|go|rs|cs|java|html|css|ya?ml|toml|sh)\b/i
     ];
 
     for (;;) {
@@ -1315,7 +1323,7 @@ export class ToolUseLoop {
         // Reasoning channels MUST be stripped before prose-matching:
         // reasoning narrates tool usage by name and false-positives the
         // absence phrases (see toolAvailabilityDetector.ts header).
-        const absence = detectFalseToolAbsence(stripReasoningChannels(response), registeredNames, attemptedShellCommands);
+        const absence = detectFalseToolAbsence(stripReasoningChannels(response), registeredNames, attemptedShellCommands, toolsCalledThisTurn);
         if (absence.detected) {
           toolAbsenceCorrectionsFired++;
           emit('tool_loop:false_tool_absence', {
@@ -1573,7 +1581,10 @@ export class ToolUseLoop {
       // shot with explicit guidance; otherwise treat the raw text as final.
       if (!hitLimit && looksLikeAttemptedToolCall(response) && !hasToolCalls(response) && parseRetries < PARSE_RETRY_CAP) {
         parseRetries++;
-        emit('tool_loop:parse_retry', { iteration: iterations, attempt: parseRetries });
+        if (/"name"\s*:\s*"(?:write_file|apply_edit|replace_range|apply_patch)"/.test(response)) {
+          editToolCallFailedToParse = true;
+        }
+        emit('tool_loop:parse_retry', { iteration: iterations, attempt: parseRetries, editTool: editToolCallFailedToParse });
         // First retry: gentle guidance on escaping. Second retry: an
         // explicit escape-hatch — tell the model to write the file with
         // write_file (which takes a single `content` param and avoids
@@ -1798,9 +1809,16 @@ export class ToolUseLoop {
         // answer — plus a wall of "automated harness check" reasoning.
         // An analysis goal that does NOT also imply an edit can never
         // false-complete, so skip it. (real CLI run, 2026-06-12.)
-        const goalCouldExpectEdit = promptImpliesFileEdit || !promptWantsAnalysis;
+        const goalCouldExpectEdit = promptImpliesFileEdit || editToolCallFailedToParse || !promptWantsAnalysis;
         if (!hitLimit && !falseCompletionNudged && editToolsInvoked === 0 && goalCouldExpectEdit) {
-          const claimsCompletion = FALSE_COMPLETION_PATTERNS.some(re => re.test(finalResponse));
+          // An edit call the model tried and botched this turn is the strongest
+          // evidence that "done" is false: no claim pattern is needed unless the
+          // reply owns up to the failure (bench ts-repo-qa 2026-11-28: a
+          // write_file with raw newlines did not parse, the retry nudge fired,
+          // and the answer was "Done — answers written to docs/QA.md").
+          const claimsCompletion =
+            FALSE_COMPLETION_PATTERNS.some(re => re.test(finalResponse))
+            || (editToolCallFailedToParse && !answerAcknowledgesToolError(stripReasoningChannels(finalResponse), []));
           if (claimsCompletion) {
             falseCompletionNudged = true;
             emit('tool_loop:false_completion_nudge', { iteration: iterations, responsePreview: finalResponse.slice(0, 200) });
@@ -2339,11 +2357,17 @@ export class ToolUseLoop {
       // iteration's no-tool-call branch can fire the recovery nudge if
       // the model abandons the request rather than retrying.
       for (const call of toolCalls) {
+        // Whatever the model called this turn it knows exists: the
+        // false-tool-absence corrector must not "remind" it of those.
+        toolsCalledThisTurn.add(call.name);
         if (call.name === 'run_command' || call.name === 'watch_command') {
           const commandText = `${call.params.cmd ?? ''} ${call.params.args ?? ''}`;
           for (const command of ['git', 'gh', 'kubectl']) {
             if (new RegExp(`\\b${command}\\b`).test(commandText)) {attemptedShellCommands.add(command);}
           }
+        } else if (/^git_/.test(call.name)) {
+          // The git tools run git; a failed git_log is a git attempt.
+          attemptedShellCommands.add('git');
         }
       }
       lastIterationHadToolError = toolResults.some((r) => r.isError === true);

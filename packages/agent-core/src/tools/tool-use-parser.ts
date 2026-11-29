@@ -246,7 +246,96 @@ export function parseToolCalls(text: string): ParsedToolCall[] {
   if (results.length === 0) {
     for (const b of findPythonicBlocks(masked)) {consume(b);}
   }
+  // Last resort: one envelope whose long string value was written raw
+  // (newlines, unescaped quotes), so no finder saw a JSON object at all.
+  if (results.length === 0 && looksLikeAttemptedToolCall(text)) {
+    const recovered = recoverRawStringToolCall(text);
+    if (recovered) {results.push(recovered);}
+  }
   return results;
+}
+
+/** Long-text parameters a model is likely to write unescaped; the last one in an envelope is read raw. */
+const RAW_TEXT_PARAMS = ['content', 'replace', 'patch', 'new_text', 'text', 'body', 'find'] as const;
+
+/**
+ * Read one `<tool_call>…</tool_call>` envelope whose JSON does not parse
+ * because its last long string value holds raw newlines or unescaped quotes.
+ *
+ * Observed 2026-11-28 (bench ts-repo-qa, bandit-logic-2 via the gateway): a
+ * `write_file` of a 2 KB markdown answer with real newlines and `"` inside
+ * `content`. `findJsonEnd` tracks string state, so the first unescaped quote
+ * derailed the brace walk, no block was found, the parse-retry nudge fired,
+ * and the model answered "Done — answers written to docs/QA.md" with nothing
+ * on disk. The shape is unambiguous when the long value is the LAST
+ * parameter: everything between `"content":"` and the closing `"}}` is the
+ * value. Earlier parameters (`path`) must still parse as JSON; otherwise
+ * nothing is recovered and the retry nudge stays the answer.
+ *
+ * Only one envelope is read (a second opener before the closer means two
+ * calls, which cannot be split without the quotes). A bare opener with no
+ * closer is left alone (danglingToolCallOpener.test.ts).
+ */
+export function recoverRawStringToolCall(text: string): ParsedToolCall | null {
+  const opener = '<tool_call>';
+  const closer = '</tool_call>';
+  const open = text.indexOf(opener);
+  const close = text.lastIndexOf(closer);
+  if (open < 0 || close < 0 || close <= open) {return null;}
+  const secondOpen = text.indexOf(opener, open + opener.length);
+  if (secondOpen !== -1 && secondOpen < close) {return null;}
+  const inner = text.slice(open + opener.length, close).trim();
+  const repaired = repairRawStringEnvelope(inner);
+  if (!repaired) {return null;}
+  return { ...repaired, raw: text.slice(open, close + closer.length) };
+}
+
+function repairRawStringEnvelope(inner: string): { name: string; params: Record<string, string> } | null {
+  const head = /^\{\s*"name"\s*:\s*"([A-Za-z_][\w.:-]*)"\s*,\s*(?:"(params|arguments|parameters)"\s*:\s*\{\s*)?/.exec(inner);
+  if (!head) {return null;}
+  const name = head[1];
+  const wrapped = Boolean(head[2]);
+  let rest = inner.slice(head[0].length);
+  const tail = (wrapped ? /"\s*\}\s*\}\s*$/ : /"\s*\}\s*$/).exec(rest);
+  if (!tail) {return null;}
+  rest = rest.slice(0, tail.index);
+  const keyRe = new RegExp(`"(${RAW_TEXT_PARAMS.join('|')})"\\s*:\\s*"`, 'g');
+  let last: RegExpExecArray | null = null;
+  for (let m = keyRe.exec(rest); m !== null; m = keyRe.exec(rest)) {last = m;}
+  if (!last) {return null;}
+  const before = rest.slice(0, last.index).replace(/,\s*$/, '');
+  let others: unknown;
+  try {
+    others = JSON.parse(`{${before}}`);
+  } catch {
+    return null;
+  }
+  if (typeof others !== 'object' || others === null || Array.isArray(others)) {return null;}
+  const params: Record<string, string> = {};
+  for (const [k, v] of Object.entries(others as Record<string, unknown>)) {
+    params[k] = typeof v === 'string' ? v : JSON.stringify(v);
+  }
+  params[last[1]] = decodeRawStringValue(rest.slice(last.index + last[0].length));
+  return { name, params };
+}
+
+/**
+ * The value as the model meant it. With no raw control characters the model
+ * escaped newlines and only a quote slipped through: decode the JSON escapes
+ * and let the quotes stand. With raw newlines the text is already literal;
+ * only `\"` (a quote the model did escape) is unescaped, since `\\n` or `\\d`
+ * in code it wrote raw must stay as typed.
+ */
+function decodeRawStringValue(value: string): string {
+  if (!/[\n\r\t]/.test(value)) {
+    try {
+      return JSON.parse(`"${value}"`) as string;
+    } catch {
+      const escapes: Record<string, string> = { '"': '"', '\\': '\\', '/': '/', n: '\n', r: '\r', t: '\t' };
+      return value.replace(/\\(["\\/nrt])/g, (_, c: string) => escapes[c]);
+    }
+  }
+  return value.replace(/\\"/g, '"');
 }
 
 /**
@@ -334,6 +423,7 @@ export function hasToolCalls(text: string): boolean {
   const masked = stripFencedCode(text);
   if (findBareJsonBlocks(masked).length > 0) {return true;}
   if (findPythonicBlocks(masked).length > 0) {return true;}
+  if (looksLikeAttemptedToolCall(text) && recoverRawStringToolCall(text) !== null) {return true;}
   return false;
 }
 

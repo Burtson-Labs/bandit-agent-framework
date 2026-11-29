@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.101
+
+- The false-tool-absence corrector no longer fires for a tool the model already called this turn, and a `git_*` tool call counts as a git attempt for the shell probe. Seen 2026-11-28 in the behaviour eval: `git_log(repo_path=<missing dir>)` failed, the model's honest final answer said it "couldn't run `git log`", the spaced form matched the registered `git_log`, and the corrector pushed the model to retry the same failing call (one more model round, the same error, and a doubled answer). `detectFalseToolAbsence` takes the set of tools called this turn as a fourth argument; the loop keeps that set next to `attemptedShellCommands`.
+- One `<tool_call>` envelope whose last long string value was written raw (real newlines, unescaped quotes inside `content`, `replace`, `patch`, `find`, `text`, `body`, `new_text`) is still read as a tool call: `recoverRawStringToolCall` takes the text between the last such key and the closing `"}}` as the value, after the earlier parameters parse as JSON. Before, `findJsonEnd` lost the string state at the first unescaped quote, no block was found, and the parse-retry nudge was the only recovery. Bench ts-repo-qa 2026-11-28 (bandit-logic-2): a 2 KB markdown `write_file` was dropped and the model then answered "Done — answers written to docs/QA.md".
+- The false-completion check treats an edit tool call that failed to parse this turn as proof the goal expected an edit, and a following final answer that does not own up to a failure as a completion claim, whatever its wording. New claim pattern: "written/saved/created/added to `<file>`" when no edit tool ran.
+
+
 ## 1.6.100
 
 - Security hardening from the 2026-11-25 harness audit. Tool output can no longer pose as a harness message: `AUTOMATED HARNESS CHECK` inside a tool result is rewritten to `AUTOMATED-HARNESS-CHECK (quoted from tool output)` by `neutralizeResultEnvelope`, next to the existing `<tool_result>` defang. The secret redactor knows more formats: INI `aws_secret_access_key`, Azure `AccountKey=`, npm `_authToken`, URL credentials (password only), Slack webhooks, Hugging Face and SendGrid keys, GitHub refresh tokens, and a case-insensitive `key|secret|token|password = <16+ token chars>` assignment rule with negative tests for `TOKEN_FILE=`, `secret_key_name=` and the like. MCP tool results are capped at 64 KB with a truncation marker, like web_fetch (16 KB) and commands (32 KB).

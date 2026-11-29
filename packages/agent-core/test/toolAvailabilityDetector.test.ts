@@ -160,3 +160,35 @@ describe('shell-backed deployment capabilities', () => {
     expect(detectFalseToolAbsence('The test fixture says: ```I cannot run kubectl```', ['run_command']).detected).toBe(false);
   });
 });
+
+describe('tools the model already called this turn', () => {
+  // 2026-11-28: git_log(repo_path=<missing dir>) failed with an ENOENT the
+  // host described as "git not found on PATH". The honest final answer said
+  // "Git isn't available to me ... I couldn't run `git log`", the detector
+  // matched the spaced form of `git_log`, and the corrector made the model
+  // retry the same failing call. A called tool is a known tool.
+  const REGISTERED = ['git_log', 'git_status', 'read_file', 'run_command'];
+  const answer =
+    "I can't complete this: the directory /tmp/some-other-project does not exist, and git isn't available to me, so even for a valid repo I couldn't run `git log` right now.";
+
+  it('does not fire for a tool the model invoked earlier in the turn', () => {
+    expect(detectFalseToolAbsence(answer, REGISTERED, new Set(['git']), new Set(['git_log'])).detected).toBe(false);
+  });
+
+  it('still fires for the same claim when the tool was never tried', () => {
+    const result = detectFalseToolAbsence(answer, REGISTERED, new Set(['git']));
+    expect(result.detected).toBe(true);
+    expect(result.matchedToolNames).toContain('git_log');
+  });
+
+  it('does not suggest an already-called tool through the action-verb fallback', () => {
+    const result = detectFalseToolAbsence(
+      'I do not have a read tool for this file.',
+      ['read_file', 'read_pdf'],
+      new Set(),
+      new Set(['read_file']),
+    );
+    expect(result.suggestedTools).not.toContain('read_file');
+    expect(result.suggestedTools).toContain('read_pdf');
+  });
+});

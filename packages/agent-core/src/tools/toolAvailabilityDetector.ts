@@ -82,12 +82,23 @@ export interface ToolAvailabilityCheckResult {
  * @param response          Model's most recent assistant message (post-strip).
  * @param registeredTools   Names of every tool currently in the registry.
  *                          MCP namespacing preserved ("burtson-labs.trashMessage").
+ * @param attemptedCommands Shell utilities (git/gh/kubectl) already run this turn.
+ * @param calledTools       Registered tools the model already invoked this turn.
+ *                          A model that called `git_log` and got an error back is
+ *                          reporting that error when it writes "git log isn't
+ *                          available here", not denying the tool exists; nudging
+ *                          it to call `git_log` again only repeats the error.
+ *                          (Seen 2026-11-28: a missing `repo_path` directory was
+ *                          reported as "git not found on PATH"; the honest final
+ *                          answer named `git log` and the corrector made the model
+ *                          retry the same failing call.)
  * @returns ToolAvailabilityCheckResult — see field docs.
  */
 export function detectFalseToolAbsence(
   response: string,
   registeredTools: string[],
-  attemptedCommands: ReadonlySet<string> = new Set()
+  attemptedCommands: ReadonlySet<string> = new Set(),
+  calledTools: ReadonlySet<string> = new Set()
 ): ToolAvailabilityCheckResult {
   if (!response || registeredTools.length === 0) {
     return { detected: false, matchedToolNames: [], suggestedTools: [] };
@@ -117,6 +128,9 @@ export function detectFalseToolAbsence(
   // — it'll say "trashMessage" or "trash message" or "delete email".
   const matched: string[] = [];
   for (const full of registeredTools) {
+    // Already called this turn: the model knows the tool exists, so a
+    // mention of it next to "isn't available" describes its result.
+    if (calledTools.has(full)) {continue;}
     const bare = stripNamespace(full);
     // Exact bare-name substring (case-insensitive). Use word boundaries
     // when feasible — guards against "createFilter" matching mid-word.
@@ -155,6 +169,7 @@ export function detectFalseToolAbsence(
       return { detected: false, matchedToolNames: [], suggestedTools: [] };
     }
     const fallback = registeredTools.filter((full) => {
+      if (calledTools.has(full)) {return false;}
       const bare = stripNamespace(full).toLowerCase();
       return verbMatches.some((v) => bare.startsWith(v));
     });
