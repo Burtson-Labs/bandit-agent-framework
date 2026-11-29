@@ -130,3 +130,93 @@ describe('ask_user nudge — prose decision-question while ask_user is available
     expect(events.filter((e) => e.type === 'tool_loop:ask_user_nudge').length).toBe(0);
   });
 });
+
+// 2026-11-29 overnight CLI session (bv3c): a correct hand-off after starting
+// run_background_command got the announce nudge and the terminal
+// "[Bandit announced this action …]" banner.
+const BANNER_RE = /announced this action but did not emit the tool call/;
+const OVERNIGHT_HANDOFF =
+  'Started the Windows leg again with the patched heartbeat interval and the new machine-id fallback; ' +
+  'the previous run failed on the policy fetch because the agent registered before the tenant claim was ' +
+  'available, which the fallback now covers. The build output so far is clean. ' +
+  "I'll wait for the background task to wake the session on completion rather than poll repeatedly. " +
+  "I'll report the result when it finishes.";
+
+describe('background hand-off suppresses announce nudge + terminal banner', () => {
+  it('host hook true: no announce nudge, no banner', async () => {
+    const { chat } = buildMockChat(() => 'Let me fix all three project cards at once.');
+    const { events, emit } = buildEmitRecorder();
+    const loop = new ToolUseLoop(new ToolRegistry(), testCtx, {
+      emitEvent: emit,
+      maxIterations: 3,
+      isAwaitingBackgroundWork: () => true
+    });
+    const result = await loop.run('fix the project cards', chat);
+    expect(events.some((e) => e.type === 'tool_loop:announce_intent_nudge')).toBe(false);
+    expect(result.finalResponse).not.toMatch(BANNER_RE);
+  });
+
+  it('host hook false overrides the fallback: the banner still appears', async () => {
+    const { chat } = buildMockChat(() => OVERNIGHT_HANDOFF);
+    const loop = new ToolUseLoop(new ToolRegistry(), testCtx, {
+      maxIterations: 3,
+      isAwaitingBackgroundWork: () => false
+    });
+    const result = await loop.run('run the windows e2e leg', chat);
+    expect(result.finalResponse).toMatch(BANNER_RE);
+  });
+
+  it('no hook: the overnight hand-off gets neither nudge nor banner', async () => {
+    const { chat, recorder } = buildMockChat(() => OVERNIGHT_HANDOFF);
+    const { events, emit } = buildEmitRecorder();
+    const loop = new ToolUseLoop(new ToolRegistry(), testCtx, { emitEvent: emit, maxIterations: 3 });
+    const result = await loop.run('run the windows e2e leg', chat);
+    expect(events.some((e) => e.type === 'tool_loop:announce_intent_nudge')).toBe(false);
+    expect(result.finalResponse).toBe(OVERNIGHT_HANDOFF);
+    expect(recorder.callCount).toBe(1);
+  });
+
+  // "Let me check …" is caught earlier by the inline narrate detector ("check"
+  // is a NARRATE_VERB); "investigate" reaches the announce-intent detector.
+  it('no hook: a genuine stall still gets the announce nudge', async () => {
+    let turn = 0;
+    const { chat } = buildMockChat(() => (++turn === 1 ? 'Let me investigate the config loader next.' : 'Here is the answer.'));
+    const { events, emit } = buildEmitRecorder();
+    const loop = new ToolUseLoop(new ToolRegistry(), testCtx, { emitEvent: emit, maxIterations: 4 });
+    await loop.run('what port does the server use', chat);
+    expect(events.filter((e) => e.type === 'tool_loop:announce_intent_nudge').length).toBe(1);
+  });
+});
+
+describe('ask-user nudge in autonomous mode', () => {
+  function run(autonomous: boolean) {
+    let turn = 0;
+    const { chat, recorder } = buildMockChat(() =>
+      ++turn === 1 ? 'Two workstreams are open: the heartbeat fix and the e2e harness. Which workstream should I continue next?' : 'Continuing the heartbeat fix.'
+    );
+    const { events, emit } = buildEmitRecorder();
+    const registry = new ToolRegistry();
+    registry.register(buildAskUserTool());
+    const loop = new ToolUseLoop(registry, testCtx, { emitEvent: emit, maxIterations: 4, autonomous: () => autonomous });
+    return loop.run('keep going on the overnight work', chat).then(() => ({ events, recorder }));
+  }
+
+  it('autonomous: the nudge says pick the recommended option and continue', async () => {
+    const { events, recorder } = await run(true);
+    const fires = events.filter((e) => e.type === 'tool_loop:ask_user_nudge');
+    expect(fires.length).toBe(1);
+    expect((fires[0].payload as { autonomous?: boolean }).autonomous).toBe(true);
+    const sent = recorder.calls[1].messages.map((m) => m.content).join('\n');
+    expect(sent).toContain('AUTO MODE: the user is not at the terminal');
+    expect(sent).not.toContain('Call the `ask_user` tool now');
+  });
+
+  it('interactive: the nudge still asks for the ask_user tool', async () => {
+    const { events, recorder } = await run(false);
+    const fires = events.filter((e) => e.type === 'tool_loop:ask_user_nudge');
+    expect(fires.length).toBe(1);
+    expect((fires[0].payload as { autonomous?: boolean }).autonomous).toBeUndefined();
+    const sent = recorder.calls[1].messages.map((m) => m.content).join('\n');
+    expect(sent).toContain('Call the `ask_user` tool now');
+  });
+});

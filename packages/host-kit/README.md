@@ -32,7 +32,7 @@ pnpm add @burtson-labs/host-kit
 - **MCP loader** — reads `mcp-servers.json` (global + workspace, workspace wins), auto-injects `BANDIT_API_KEY`, registers servers with the pool
 - **Turn trace reader** — parses workspace and global `.bandit/turns/*.jsonl` into summaries and markdown timelines for CLI `/trace`, IDE `/trace`, tests, and future bug-bundle export
 - **Insights** — usage analytics aggregator (CLI sessions → human report)
-- **Extra tool builders** — `todo_write`, `web_fetch`, `web_search`, `task` (subagent), `remember`, `test_run`, `pdf_read`
+- **Extra tool builders** — `todo_write`, `web_fetch`, `web_search`, `task` (subagent), `remember`, `test_run` (vitest, jest, pytest, go, cargo, dotnet, R testthat, Julia `test/runtests.jl`, a Makefile `test` target, or the npm `test` script), `pdf_read`
 
 ## <img src="https://icons.burtson.ai/svg-accent/wrench.svg" width="22" align="absmiddle"> What you can do
 

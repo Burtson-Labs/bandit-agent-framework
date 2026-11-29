@@ -15,6 +15,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   detectTestFramework,
+  detectTestTarget,
   buildTestCommand,
   parseTestOutput,
   buildTestRunTool
@@ -349,5 +350,115 @@ describe('buildTestRunTool execute', () => {
     const result = await tool.execute({ cwd: 'packages/agent-core' }, ctx);
     expect(capturedCwd).toBe('/repo/packages/agent-core');
     expect(result.output).toMatch(/in packages\/agent-core/);
+  });
+});
+
+
+describe('R, Julia, Makefile and config-less Python projects', () => {
+  it('detects R entry points in order: run_tests.R, testthat.R, tests/testthat/', async () => {
+    const all = buildCtx({
+      files: { '/repo/tests/run_tests.R': 'x', '/repo/tests/testthat.R': 'x' },
+      listFiles: { '/repo::tests/testthat/*.R': ['/repo/tests/testthat/test-a.R'] }
+    });
+    expect(await detectTestTarget(all, '/repo')).toEqual({ framework: 'rscript', rEntry: 'tests/run_tests.R' });
+    const conv = buildCtx({
+      files: { '/repo/tests/testthat.R': 'x' },
+      listFiles: { '/repo::tests/testthat/*.R': ['/repo/tests/testthat/test-a.R'] }
+    });
+    expect(await detectTestTarget(conv, '/repo')).toEqual({ framework: 'rscript', rEntry: 'tests/testthat.R' });
+    const dir = buildCtx({ listFiles: { '/repo::tests/testthat/*.R': ['/repo/tests/testthat/test-a.R'] } });
+    expect(await detectTestTarget(dir, '/repo')).toEqual({ framework: 'rscript', rEntry: 'testthat-dir' });
+    expect(await detectTestFramework(dir, '/repo')).toBe('rscript');
+  });
+
+  it('detects Julia, a Makefile test target, and pytest-style test folders', async () => {
+    expect(await detectTestFramework(buildCtx({ files: { '/repo/test/runtests.jl': 'using Test' } }), '/repo')).toBe('julia');
+    expect(await detectTestFramework(buildCtx({ files: { '/repo/Makefile': 'build:\n\tcc x.c\ntest: build\n\t./run\n' } }), '/repo')).toBe('make');
+    // A variable named test is not a target.
+    expect(await detectTestFramework(buildCtx({ files: { '/repo/Makefile': 'test := 1\n' } }), '/repo')).toBeNull();
+    expect(await detectTestFramework(buildCtx({ listFiles: { '/repo::tests/**/test_*.py': ['/repo/tests/test_a.py'] } }), '/repo')).toBe('pytest');
+    expect(await detectTestFramework(buildCtx({ listFiles: { '/repo::test/**/*_test.py': ['/repo/test/a_test.py'] } }), '/repo')).toBe('pytest');
+  });
+
+  it('keeps the config-file frameworks ahead of the new probes, and the npm script behind them', async () => {
+    // go.mod wins over a Makefile test target.
+    expect(await detectTestFramework(buildCtx({ files: { '/repo/go.mod': 'module x', '/repo/Makefile': 'test:\n\tgo test\n' } }), '/repo')).toBe('go');
+    // R wins over Julia, Julia over make, make over the tests/ folder and the npm script.
+    expect(await detectTestFramework(buildCtx({
+      files: { '/repo/tests/testthat.R': 'x', '/repo/test/runtests.jl': 'x' }
+    }), '/repo')).toBe('rscript');
+    expect(await detectTestFramework(buildCtx({
+      files: { '/repo/test/runtests.jl': 'x', '/repo/Makefile': 'test:\n\tx\n' }
+    }), '/repo')).toBe('julia');
+    expect(await detectTestFramework(buildCtx({
+      files: { '/repo/Makefile': 'test:\n\tx\n', '/repo/package.json': JSON.stringify({ scripts: { test: 'mocha' } }) },
+      listFiles: { '/repo::tests/**/test_*.py': ['/repo/tests/test_a.py'] }
+    }), '/repo')).toBe('make');
+    expect(await detectTestFramework(buildCtx({
+      files: { '/repo/package.json': JSON.stringify({ scripts: { test: 'mocha' } }) },
+      listFiles: { '/repo::tests/**/test_*.py': ['/repo/tests/test_a.py'] }
+    }), '/repo')).toBe('pytest');
+  });
+
+  it('builds Rscript, julia and make commands', () => {
+    expect(buildTestCommand('rscript', undefined, 'tests/run_tests.R')).toEqual({ cmd: 'Rscript', args: ['tests/run_tests.R'] });
+    expect(buildTestCommand('rscript', 'auth', 'tests/testthat.R')).toEqual({ cmd: 'Rscript', args: ['tests/testthat.R'] });
+    expect(buildTestCommand('rscript', undefined, 'testthat-dir')).toEqual({ cmd: 'Rscript', args: ['-e', "testthat::test_dir('tests/testthat')"] });
+    expect(buildTestCommand('rscript', 'auth')).toEqual({ cmd: 'Rscript', args: ['-e', "testthat::test_dir('tests/testthat', filter = 'auth')"] });
+    // A quote in the pattern cannot break out of the R string.
+    expect(buildTestCommand('rscript', "a'); system('x")).toEqual({ cmd: 'Rscript', args: ['-e', "testthat::test_dir('tests/testthat', filter = 'a); system(x')"] });
+    expect(buildTestCommand('julia', 'ignored')).toEqual({ cmd: 'julia', args: ['--project=.', 'test/runtests.jl'] });
+    expect(buildTestCommand('make', 'ignored')).toEqual({ cmd: 'make', args: ['test'] });
+  });
+
+  it('parses the testthat summary and failure headers', () => {
+    const out = [
+      '✔ | F W  S  OK | Context',
+      '✖ | 1        5 | auth',
+      '── Failure (test-auth.R:12): rejects a bad token ──────────────',
+      '`res` not equal to FALSE.',
+      '── Error (test-db.R:3): connects ───────────────────────────────',
+      'Error in `connect()`: refused',
+      '[ FAIL 2 | WARN 0 | SKIP 1 | PASS 12 ]'
+    ].join('\n');
+    const r = parseTestOutput('rscript', out, '');
+    expect(r).toMatchObject({ passed: 12, failed: 2, skipped: 1 });
+    expect(r.failureNames).toEqual(['test-auth.R:12: rejects a bad token', 'test-db.R:3: connects']);
+  });
+
+  it('parses the Julia summary table and failure locations', () => {
+    const out = [
+      'Test Failed at /repo/test/runtests.jl:12',
+      '  Expression: f(1) == 3',
+      'Error During Test at /repo/test/runtests.jl:20',
+      'Test Summary: | Pass  Fail  Error  Total  Time',
+      'MyPkg         |   10     2      1     13  1.2s'
+    ].join('\n');
+    const r = parseTestOutput('julia', out, '');
+    expect(r).toMatchObject({ passed: 10, failed: 3 });
+    expect(r.failureNames).toEqual(['/repo/test/runtests.jl:12', '/repo/test/runtests.jl:20']);
+    // Columns only appear when non-zero.
+    expect(parseTestOutput('julia', 'Test Summary: | Pass  Total  Time\nMyPkg         |    7      7  0.3s\n', '')).toMatchObject({ passed: 7, failed: 0 });
+  });
+
+  it('has no parser for make', () => {
+    expect(parseTestOutput('make', '[ FAIL 1 | WARN 0 | SKIP 0 | PASS 2 ]', '')).toEqual({ failureNames: [] });
+  });
+
+  it('runs the detected R entry point and names the new frameworks when nothing is found', async () => {
+    let captured = '';
+    const ctx = buildCtx({
+      files: { '/repo/tests/run_tests.R': 'x' },
+      runCommand: (cmd, args) => {
+        captured = `${cmd} ${args.join(' ')}`;
+        return { stdout: '[ FAIL 0 | WARN 0 | SKIP 0 | PASS 4 ]', stderr: '', exitCode: 0 };
+      }
+    });
+    const result = await buildTestRunTool().execute({}, ctx);
+    expect(captured).toBe('Rscript tests/run_tests.R');
+    expect(result.output).toMatch(/PASS · rscript in \./);
+    expect(result.output).toMatch(/4 passed/);
+    const none = await buildTestRunTool().execute({}, buildCtx({}));
+    expect(none.output).toMatch(/rscript, julia, make/);
   });
 });

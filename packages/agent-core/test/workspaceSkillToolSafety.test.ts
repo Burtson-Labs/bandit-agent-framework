@@ -84,7 +84,9 @@ describe('manifest command tools — run_command allow-list applies', () => {
         expect(ran).toHaveLength(1);
       } else {
         expect(result.isError, command).toBe(true);
-        expect(result.output, command).toContain('blocked');
+        // Shells are forbidden programs (2026-11-29 wording): the refusal
+        // names the interpreter and the shape to use instead.
+        expect(result.output, command).toMatch(/shell interpreter/);
         expect(ran, command).toEqual([]);
       }
     }
@@ -103,9 +105,11 @@ describe('manifest command tools — run_command allow-list applies', () => {
   });
 
   it('exposes the same verdict run_command uses', () => {
-    expect(runCommandRefusal('sh', ['-c', 'x'])).toContain('blocked');
+    expect(runCommandRefusal('sh', ['-c', 'x'])).toMatch(/shell interpreter/);
     expect(runCommandRefusal('/usr/bin/python3', ['-c', 'print(1)'])).toBeNull();
-    expect(runCommandRefusal('git', ['clean', '-f', '&&', 'rm', '-rf', '/'])).toContain('blocked pattern');
+    // A `&&` chain is refused for needing a shell before any pattern check.
+    expect(runCommandRefusal('git', ['clean', '-f', '&&', 'rm', '-rf', '/'])).toMatch(/NO shell/);
+    expect(runCommandRefusal('git', ['clean', '-f', 'rm', '-rf', '/'])).toContain('blocked pattern');
   });
 });
 

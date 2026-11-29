@@ -340,6 +340,14 @@ const writeFileTool: AgentTool = {
           }
         }
       }
+      // An overwrite that drops the existing header comment is reported
+      // below (headerCommentRemovedNote); a new file has nothing to lose.
+      let existing: string | undefined;
+      try {
+        existing = await ctx.readFile(absPath);
+      } catch {
+        existing = undefined;
+      }
       await ctx.writeFile(absPath, toWrite);
       // The model authored every byte it just wrote, so a follow-up
       // apply_edit/replace_range on this file is not a blind edit. Without
@@ -352,7 +360,8 @@ const writeFileTool: AgentTool = {
       const baseMessage = `Wrote ${lineCount} lines to ${relPath}. File saved. Do not restate the file contents — the user can see the diff. Move on to the next pending task or reply with a brief summary if the work is complete.`;
       const validationWarning = validatePostWrite(absPath, toWrite);
       const postEditCheck = await runPostEditTypeCheck(absPath, ctx).catch(() => ({ newErrorCount: 0, warning: undefined as string | undefined }));
-      const trailers = [escapeNote, validationWarning, postEditCheck.warning].filter(Boolean).join('\n\n');
+      const headerNote = existing !== undefined ? headerCommentRemovedNote(existing, toWrite, relPath) : undefined;
+      const trailers = [escapeNote, headerNote, validationWarning, postEditCheck.warning].filter(Boolean).join('\n\n');
       return {
         output: trailers ? `${baseMessage}\n\n${trailers}` : baseMessage
       };
@@ -843,7 +852,8 @@ const applyEditTool: AgentTool = {
     // call to 38s+ and eventually tripped a 504.
     const baseMessage = `Replaced ${matches} in ${relPath} (${deltaLabel}). File saved. Do not restate the file contents — the user can see the diff. Do not re-read this file just to make another edit — you already have the structure in context. Move on to the next pending task or reply with a brief summary if the work is complete.`;
     const postEditCheck = await runPostEditTypeCheck(absPath, ctx).catch(() => ({ newErrorCount: 0, warning: undefined as string | undefined }));
-    const trailers = [escapeNote, validationWarning, postEditCheck.warning].filter(Boolean).join('\n\n');
+    const headerNote = headerCommentRemovedNote(before, after, relPath);
+    const trailers = [escapeNote, headerNote, validationWarning, postEditCheck.warning].filter(Boolean).join('\n\n');
     return {
       output: trailers ? `${baseMessage}\n\n${trailers}` : baseMessage
     };
@@ -1033,7 +1043,8 @@ const replaceRangeTool: AgentTool = {
       : undefined;
     const validationWarning = validatePostWrite(absPath, after);
     const postEditCheck = await runPostEditTypeCheck(absPath, ctx).catch(() => ({ newErrorCount: 0, warning: undefined as string | undefined }));
-    const trailers = [shiftNote, escapeNote, hashWarning, validationWarning, postEditCheck.warning].filter(Boolean).join('\n\n');
+    const headerNote = headerCommentRemovedNote(before, after, relPath);
+    const trailers = [shiftNote, escapeNote, hashWarning, headerNote, validationWarning, postEditCheck.warning].filter(Boolean).join('\n\n');
     return {
       output: trailers ? `${baseMessage}\n\n${trailers}` : baseMessage
     };
@@ -1640,6 +1651,63 @@ function maybeParseJsonArrayArgs(argsString: string): string[] | null {
   return null;
 }
 
+/**
+ * The file's leading comment block (license, module doc, shebang): the run
+ * of blank and comment lines before the first line of code. Block comments
+ * (`/* … *\/`, `<!-- … -->`, Python `"""` docstrings) count whole. Markdown,
+ * plain text, JSON and the like have no comment syntax here, so they return
+ * nothing (`#` is a heading in Markdown).
+ */
+export function leadingCommentBlock(text: string, path = ''): string[] {
+  if (/\.(md|markdown|mdx|txt|rst|adoc|json|jsonc|json5|csv|tsv|lock)$/i.test(path)) {return [];}
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const out: string[] = [];
+  let open: RegExp | null = null;
+  for (const line of lines) {
+    const t = line.trim();
+    if (open) {
+      out.push(line);
+      if (open.test(t)) {open = null;}
+      continue;
+    }
+    if (t === '') {out.push(line); continue;}
+    if (/^(\/\/|#|--|;|%|\*)/.test(t)) {out.push(line); continue;}
+    if (t.startsWith('/*')) {out.push(line); if (!t.includes('*/')) {open = /\*\//;} continue;}
+    if (t.startsWith('<!--')) {out.push(line); if (!t.includes('-->')) {open = /-->/;} continue;}
+    if (/^("""|''')/.test(t)) {
+      out.push(line);
+      const q = t.slice(0, 3);
+      if (!(t.length > 3 && t.endsWith(q))) {open = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));}
+      continue;
+    }
+    break;
+  }
+  // Only the comment lines count; trailing blanks belong to the code below.
+  while (out.length > 0 && out[out.length - 1].trim() === '') {out.pop();}
+  return out.filter((l) => l.trim() !== '');
+}
+
+/**
+ * A note when an edit threw away the file's header comment. bandit-core:31b
+ * (2026-11-28 bench, ag-holdout-09 and go-locate-ninja-comment) replaced a
+ * file's license/doc header while editing the code right under it; the task
+ * never mentioned the header and nothing told the model. The edit is not
+ * blocked — a task can legitimately change a header — but the model is told
+ * exactly what disappeared so it can put it back in the same turn.
+ */
+export function headerCommentRemovedNote(before: string, after: string, path: string): string | undefined {
+  const was = leadingCommentBlock(before, path);
+  if (was.length < 2) {return undefined;}
+  const now = leadingCommentBlock(after, path);
+  // Lines still present anywhere at the top, whatever the edit did to spacing.
+  const nowSet = new Set(now.map((l) => l.trim()));
+  const kept = was.filter((l) => nowSet.has(l.trim())).length;
+  const removed = was.length - kept;
+  if (removed === 0 || removed * 2 < was.length) {return undefined;}
+  const preview = was.slice(0, 2).map((l) => l.trim().slice(0, 80)).join(' / ');
+  return `NOTE: this edit removed ${removed} of the ${was.length} lines of the file's leading comment block ("${preview}${was.length > 2 ? ' / …' : ''}"). If the task did not ask you to change that header, restore it now (re-read the top of the file and put the comment back above the code) before moving on.`;
+}
+
 function introducedNewErrors(before: string | undefined, after: string | undefined): boolean {
   const afterText = after ?? '';
   if (!afterText.trim()) {return false;}
@@ -2210,20 +2278,30 @@ const searchCodeTool: AgentTool = {
 
 // ── run_command ────────────────────────────────────────────────────────────────
 
-/** Commands the agent is allowed to run. Blocks anything destructive.
- * Grouped by ecosystem so additions are obvious. Curation rules:
+/** The programs run_command runs without the host vouching for them: the
+ * BUILT-IN set. Grouped by ecosystem so additions are obvious. Curation rules:
  * - Build/test/inspect tools: allow.
- * - Shell interpreters (bash/sh/zsh/pwsh): reject — too broad a
- * blast radius for a single command-as-skill style execution.
+ * - Shell interpreters (bash/sh/zsh/pwsh): FORBIDDEN (see FORBIDDEN_COMMANDS)
+ * — too broad a blast radius for a single command-as-skill style execution,
+ * and no approval admits them: the user runs a shell line themselves with
+ * the `!` composer prefix.
  * - HTTP clients (curl/wget): allow. Skills that fetch remote data
  * (status checks, webhooks, REST diagnostics) need them. The
  * per-primary permission gate still prompts the user and the
  * web_fetch tool remains the preferred path for content
  * retrieval, but blocking curl outright was forcing skill
  * authors to shell out via subprocess hacks anyway.
- * - Destructive-by-default tools (terraform apply, kubectl delete,
- * aws, gcloud): reject. Users who need them should run in a
- * dedicated shell, not through the agent.
+ * - Research computing (R, Julia, Slurm): allow. The 2026-11-28 research
+ * benchmark had every model fail the R tasks, inside the no-network
+ * sandbox, because `Rscript` was refused and the refusal told a headless
+ * run to "type !Rscript yourself".
+ * - Anything else (ssh, rsync, ffmpeg, a project's own binary …) is not
+ * built in but is not forbidden either: the HOST admits it through
+ * `ctx.commandAllowed` when the user approved the call on a permission
+ * card, allowed the program for the session or wrote a
+ * `run_command:<program>*` rule — or when the command runs in a container
+ * the host treats as the boundary. Before 2026-11-29 this list was the
+ * only check, so an approved `ssh` still failed here.
  */
 const ALLOWED_COMMANDS = new Set([
   // Node / JS ecosystem
@@ -2232,6 +2310,11 @@ const ALLOWED_COMMANDS = new Set([
   'jest', 'vitest', 'mocha', 'playwright',
   // Python
   'python', 'python3', 'pip', 'pip3', 'poetry', 'uv', 'pytest', 'ruff', 'mypy', 'black',
+  // Research computing: R and Julia interpreters, Slurm job control
+  // (sbatch/srun submit, squeue/sacct/sinfo read, scancel/scontrol manage
+  // the user's own jobs). Perl was already an INTERPRETER_CODE_FLAG entry.
+  'R', 'Rscript', 'julia', 'perl',
+  'sbatch', 'srun', 'squeue', 'sacct', 'sinfo', 'scancel', 'scontrol',
   // Git + version control. `gh` is the GitHub CLI — used for PR / issue
   // / release operations. Same blast-radius profile as git itself; the
   // agent already does git_commit / git_push via dedicated tools, so
@@ -2331,19 +2414,121 @@ const ALLOWED_COMMANDS = new Set([
 const BLOCKED_PATTERNS = [/rm\s+-rf/, /rmdir/, /format/, /mkfs/, /dd\s+if=/];
 
 /**
- * The run_command allow-list and blocked patterns, as one check other
+ * Programs no approval admits through run_command. Shell interpreters (the
+ * whole point of the no-shell runner), privilege escalation (the user types
+ * `!sudo …` themselves), and `rm`/`unlink` (the dedicated `delete_file` tool
+ * goes through its own gate with a diff of what disappears). A host must not
+ * draw a permission card for these: the refusal is the answer.
+ */
+const SHELL_INTERPRETERS = new Set(['bash', 'sh', 'zsh', 'fish', 'dash', 'ksh', 'csh', 'tcsh', 'pwsh', 'powershell', 'cmd', 'cmd.exe', 'command', 'eval', 'exec']);
+const PRIVILEGE_COMMANDS = new Set(['sudo', 'doas', 'su', 'runas', 'pkexec']);
+export const FORBIDDEN_COMMANDS: ReadonlySet<string> = new Set([
+  ...SHELL_INTERPRETERS,
+  ...PRIVILEGE_COMMANDS,
+  'rm', 'unlink'
+]);
+
+/** Bare program name (`/usr/bin/git` → `git`, `git.exe` → `git`). */
+export function commandBaseName(cmd: string): string {
+  const base = cmd.trim().split(/[\\/]/).pop() ?? cmd;
+  return base.replace(/\.exe$/i, '');
+}
+
+/** True for a program run_command runs on its own, with no host approval. */
+export function isBuiltinCommand(cmd: string): boolean {
+  return ALLOWED_COMMANDS.has(commandBaseName(cmd));
+}
+
+/**
+ * The refusal for a program no approval can admit, or null. Hosts call this
+ * BEFORE their permission gate so a forbidden program never reaches a card
+ * ("approve sudo?" is not a question Bandit asks).
+ */
+export function forbiddenCommandReason(cmd: string): string | null {
+  const base = commandBaseName(cmd);
+  const lower = base.toLowerCase();
+  if (SHELL_INTERPRETERS.has(lower)) {
+    return `"${base}" (a shell interpreter) is never run by run_command, approvals included. Do NOT wrap commands in \`${base} -c "…"\` — put the program in cmd and its arguments in args (e.g. cmd="diff", args="-rq dirA dirB"). Pipes and redirects do not exist here: filter output with the grep/head/tail params, or run the steps as separate calls. Only the user can run a shell line, by typing it with the \`!\` prefix.`;
+  }
+  if (PRIVILEGE_COMMANDS.has(lower)) {
+    return `"${base}" (privilege escalation) is never run by run_command, approvals included. Run the command without ${base} if it works unprivileged; otherwise tell the user exactly what to run and why, and let them type it with the \`!\` prefix. Never suggest killing or restarting processes you do not own on a shared or remote host.`;
+  }
+  const dedicated = DEDICATED_TOOL_HINTS[lower];
+  if (dedicated) {
+    return `"${base}" is not run by run_command. Use the dedicated tool: ${dedicated}.`;
+  }
+  return null;
+}
+
+/** Tokens that only a shell interprets; run_command has none. A token is an
+ *  operator only when it is the whole argument (`grep -E 'a|b'` is fine). */
+const SHELL_OPERATOR_TOKENS = new Set(['|', '||', '&&', ';', '>', '>>', '<', '<<', '2>', '2>>', '2>&1', '&>', '&', '1>', '1>&2']);
+
+/**
+ * The refusal for an argv that needs a shell (`… | tail -20`, `a && b`,
+ * `> out.txt`), or null. Checked before anything runs — and by hosts before
+ * their permission card, so a command that cannot run is not something the
+ * user is asked to approve (overnight 2026-11-29: seven such cards).
+ */
+export function shellOperatorRefusal(argv: readonly string[]): string | null {
+  const ops = argv.filter((a) => SHELL_OPERATOR_TOKENS.has(a.trim()));
+  if (ops.length === 0) {return null;}
+  const unique = [...new Set(ops)];
+  const pipes = unique.some((o) => o === '|' || o === '||');
+  const redirects = unique.some((o) => /[<>]/.test(o));
+  const chains = unique.some((o) => o === '&&' || o === ';' || o === '&');
+  const fixes: string[] = [];
+  if (pipes) {fixes.push('to filter output, use the run_command params instead of a pipe: grep="<regex>" keeps matching lines, head="N" / tail="N" keep the first/last N lines (applied in that order)');}
+  if (redirects) {fixes.push('to save output to a file, run the command and then write_file with what you need (there is no `>`); input redirection is not available');}
+  if (chains) {fixes.push('to run several steps, make one run_command call per program, in order (`cd` is the `cwd` param)');}
+  return `run_command runs ONE program with NO shell, so ${unique.map((o) => `\`${o}\``).join(' ')} ${unique.length === 1 ? 'is' : 'are'} passed to the program as literal arguments and this cannot work. ${fixes.join('; ')}.`;
+}
+
+/**
+ * The run_command program check and blocked patterns, as one check other
  * command-running tools can apply before they call `ctx.runCommand`. Returns
  * the refusal message, or null when the command may run. A workspace skill's
- * `command` used to bypass both — `sh`, `bash` and friends included.
+ * `command` used to bypass both — `sh`, `bash` and friends included. With a
+ * `ctx`, a program the host admits (`ctx.commandAllowed`) passes too.
  */
-export function runCommandRefusal(cmd: string, args: string[]): string | null {
-  const baseCmd = cmd.split(/[\\/]/).pop() ?? cmd;
-  if (!ALLOWED_COMMANDS.has(baseCmd)) {return rejectionMessage(baseCmd);}
+export function runCommandRefusal(
+  cmd: string,
+  args: string[],
+  ctx?: Pick<ToolExecutionContext, 'commandAllowed'>
+): string | null {
+  const baseCmd = commandBaseName(cmd);
+  const forbidden = forbiddenCommandReason(baseCmd);
+  if (forbidden) {return forbidden;}
+  const operators = shellOperatorRefusal(args);
+  if (operators) {return operators;}
+  if (!ALLOWED_COMMANDS.has(baseCmd) && ctx?.commandAllowed?.(baseCmd, [baseCmd, ...args]) !== true) {
+    return rejectionMessage(baseCmd);
+  }
   const fullCommand = [cmd, ...args].join(' ');
   for (const blocked of BLOCKED_PATTERNS) {
     if (blocked.test(fullCommand)) {return `Error: command contains a blocked pattern (${blocked.source})`;}
   }
   return null;
+}
+
+/** The built-in programs, grouped for the tool description and `stealth_about`. */
+export const BUILTIN_COMMAND_GROUPS: ReadonlyArray<{ group: string; programs: readonly string[] }> = [
+  { group: 'JS/TS', programs: ['node', 'npm', 'pnpm', 'yarn', 'npx', 'bun', 'deno', 'tsc', 'eslint', 'prettier', 'vitest', 'jest'] },
+  { group: 'Python', programs: ['python3', 'pip', 'pytest', 'uv', 'poetry', 'ruff', 'mypy', 'black'] },
+  { group: 'research', programs: ['R', 'Rscript', 'julia', 'perl', 'sbatch', 'srun', 'squeue', 'sacct', 'sinfo', 'scancel', 'scontrol'] },
+  { group: 'VCS', programs: ['git', 'gh', 'glab'] },
+  { group: 'compiled', programs: ['cargo', 'rustc', 'go', 'dotnet', 'java', 'javac', 'mvn', 'gradle', 'kotlin', 'swift', 'xcodebuild', 'make', 'cmake', 'ninja', 'gcc', 'clang'] },
+  { group: 'other stacks', programs: ['ruby', 'bundle', 'rake', 'rspec', 'gem', 'php', 'composer', 'phpunit', 'pod'] },
+  { group: 'containers/infra', programs: ['docker', 'docker-compose', 'podman', 'kubectl', 'helm', 'terraform', 'ansible', 'pulumi', 'aws', 'gcloud', 'az'] },
+  { group: 'inspect (read-only)', programs: ['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'rg', 'find', 'tree', 'file', 'stat', 'which', 'pwd', 'echo', 'date', 'env', 'df', 'du', 'ps', 'top', 'lsof', 'id', 'whoami', 'hostname', 'uname', 'jq', 'yq', 'diff', 'sort', 'uniq', 'cut', 'tr', 'sed', 'awk', 'xargs', 'base64'] },
+  { group: 'files', programs: ['mkdir', 'mv', 'cp', 'touch', 'ln', 'chmod', 'tar', 'zip', 'unzip', 'gzip', 'gunzip', 'pbcopy', 'pbpaste', 'open', 'osascript'] },
+  { group: 'network', programs: ['curl', 'wget', 'ping', 'dig', 'nslookup', 'traceroute', 'host', 'nc'] },
+  { group: 'processes/db', programs: ['kill', 'pkill', 'psql', 'mysql', 'sqlite3', 'redis-cli', 'mongosh'] },
+  { group: 'installers', programs: ['brew'] }
+];
+
+function builtinSummaryLine(): string {
+  return BUILTIN_COMMAND_GROUPS.map((g) => `${g.group}: ${g.programs.join(' ')}`).join('; ');
 }
 
 /**
@@ -2416,26 +2601,18 @@ function rejectionMessage(baseCmd: string): string {
   // enough: what failed, the install/dedicated-tool path (if known),
   // and the !-prefix escape hatch as a last resort. The model can ask
   // for the full allow-list if it needs one — it never does in practice.
-  const lower = baseCmd.toLowerCase();
-  // Shell interpreters are blocked by design. Steer the MODEL (not the user)
-  // to call the binary directly — gemma-family models reach for
-  // `bash -c "diff …"` and, on rejection, retry the same wrapper instead of
-  // adapting. Give them the concrete shape + the dedicated-tool alternatives.
-  if (['bash', 'sh', 'zsh', 'fish', 'dash', 'ksh', 'pwsh', 'powershell'].includes(lower)) {
-    return `"${baseCmd}" (a shell interpreter) is blocked. Do NOT wrap commands in \`${baseCmd} -c "…"\` — call the program directly: put the binary in cmd and the rest in args (e.g. cmd="diff", args="-rq dirA dirB"). For pipes or globs, run the steps separately or use the dedicated tools (\`search_code\` for grep, \`list_files\` for find).`;
-  }
-  const dedicated = DEDICATED_TOOL_HINTS[lower];
-  if (dedicated) {
-    // Cleanup tasks need a dedicated tool, not a shell-escape ask. The
-    // !-prefix hint here would push the user, not the agent, to act —
-    // wrong direction for a tool the agent should call itself.
-    return `"${baseCmd}" is not in the run_command allow-list. Use the dedicated tool: ${dedicated}.`;
-  }
-  const hint = INSTALL_HINTS[lower];
-  const installLine = hint
-    ? `Install it first: run_command("${hint}"), then retry.`
-    : `If it ships via a package manager already on the allow-list (brew, npm, pip, cargo, gem, go), install it first.`;
-  return `"${baseCmd}" is not in the run_command allow-list. ${installLine} Or tell the user to type \`!${baseCmd} <args>\` in the composer — the \`!\`-prefix runs directly in their shell and bypasses the gate.`;
+  // Shell interpreters, sudo and rm never get here: forbiddenCommandReason
+  // (checked first, by the host before its card and by the tool) explains
+  // those. What is left is a program that is simply not built in and that the
+  // host did not admit — in the CLI that means the user denied the card, a
+  // deny rule matched, or the run is unattended. Say what admits it, and never
+  // suggest retrying the same call: the loop repeated `ssh` twice after two
+  // approvals on 2026-11-29 because the message blamed an "allow-list".
+  const forbidden = forbiddenCommandReason(baseCmd);
+  if (forbidden) {return forbidden;}
+  const hint = INSTALL_HINTS[baseCmd.toLowerCase()];
+  const installLine = hint ? ` If it is not installed: run_command("${hint}").` : '';
+  return `"${baseCmd}" is not one of run_command's built-in programs and the host did not admit it for this call. The user admits a program by approving it on the permission card ("allow once", or "allow ${baseCmd} this session"), or with a rule \`run_command:${baseCmd}*\` in permissions.allow (\`bandit config add permissions.allow 'run_command:${baseCmd}*'\`, or /permissions). Do not retry the same call: if it was just denied, do the task another way or say what you need; if nobody is at the terminal, say so in your answer.${installLine} The user can also run it themselves with the \`!${baseCmd} <args>\` composer prefix.`;
 }
 
 /**
@@ -2503,6 +2680,65 @@ function shellTokenize(input: string): string[] {
   return out;
 }
 
+/** The in-process stdout filters run_command offers instead of a pipe. */
+interface OutputFilters {
+  grep?: RegExp;
+  head?: number;
+  tail?: number;
+}
+
+/** Read grep/head/tail params; `{ error }` names a bad value with the fix. */
+export function parseOutputFilters(params: Record<string, string | undefined>): OutputFilters | { error: string } {
+  const out: OutputFilters = {};
+  const grep = params.grep?.trim();
+  if (grep) {
+    // `(?i)` is how most models spell case-insensitivity; JavaScript spells it
+    // as a flag. Accept both.
+    const insensitive = grep.startsWith('(?i)');
+    const source = insensitive ? grep.slice(4) : grep;
+    try {
+      out.grep = new RegExp(source, insensitive ? 'i' : '');
+    } catch (err) {
+      return { error: `run_command: the grep param is not a valid regular expression (${err instanceof Error ? err.message : String(err)}). Use JavaScript regex syntax, e.g. grep="error|warn" or grep="(?i)failed".` };
+    }
+  }
+  for (const key of ['head', 'tail'] as const) {
+    const raw = params[key]?.trim();
+    if (!raw) {continue;}
+    const n = Number(raw.replace(/^-/, ''));
+    if (!Number.isInteger(n) || n < 1) {
+      return { error: `run_command: the ${key} param must be a positive whole number of lines (got "${raw}"), e.g. ${key}="20".` };
+    }
+    out[key] = n;
+  }
+  return out;
+}
+
+/** grep, then head, then tail — the order a pipeline would usually apply them. */
+export function applyOutputFilters(stdout: string, filters: OutputFilters): { text: string; note: string } {
+  if (!filters.grep && filters.head === undefined && filters.tail === undefined) {return { text: stdout, note: '' };}
+  const lines = stdout.replace(/\n$/, '').split('\n');
+  const total = lines.length;
+  let kept = lines;
+  const steps: string[] = [];
+  if (filters.grep) {
+    kept = kept.filter((line) => filters.grep!.test(line));
+    steps.push(`grep ${filters.grep.source}`);
+  }
+  if (filters.head !== undefined) {
+    kept = kept.slice(0, filters.head);
+    steps.push(`head ${filters.head}`);
+  }
+  if (filters.tail !== undefined) {
+    kept = kept.slice(-filters.tail);
+    steps.push(`tail ${filters.tail}`);
+  }
+  return {
+    text: kept.join('\n'),
+    note: ` (filtered: ${steps.join(' | ')} → ${kept.length} of ${total} lines)`
+  };
+}
+
 /** Interpreters run_command may start, and their inline-code flag. */
 const INTERPRETER_CODE_FLAG: Record<string, string> = {
   python: '-c',
@@ -2515,11 +2751,22 @@ const INTERPRETER_CODE_FLAG: Record<string, string> = {
 
 const runCommandTool: AgentTool = {
   name: 'run_command',
-  description: 'Run a shell command in the workspace and return the output. Allowed commands span common dev stacks: node/pnpm/npm/npx, python/pip/pytest, git, cargo, go, dotnet, mvn/gradle/java, ruby/bundle, php/composer, swift/xcodebuild, make/cmake, docker, package managers (brew, npm install -g, pip install, pipx, cargo install, gem install, go install), and read-only inspection tools (ls, cat, head, tail, grep, find, jq, yq). When the user asks you to install a CLI or package, run the install via the right package manager — the host\'s permission gate prompts the user before each invocation, so attempting an install is the correct behavior, not refusal. Only fall back to "ask the user to run it in their shell" when the command is genuinely outside the allow-list AND no package-manager equivalent exists. Call the binary directly via cmd/args (cmd="git", args="status") — NEVER wrap it in `bash -c` / `sh -c` / `zsh -c`; shell interpreters are blocked and the runner already spawns the program for you. For pipes or globs, use `search_code` (grep) or `list_files` (find), or run the steps separately. NO SHELL: `&&`, `|`, `;`, `source`, `cd`, and `~`/glob expansion do NOT work — run each step as its own call. Python: prefer `python3 -m pip` (bare `pip` is often not on PATH); if pip reports an "externally-managed-environment" (PEP 668), create a venv once (cmd="python3", args="-m venv .venv") and then call `.venv/bin/pip` and `.venv/bin/python` DIRECTLY — never `source .venv/bin/activate`.',
+  // The description leads with the two facts models get wrong most (one
+  // program, no shell; which programs run) because a wrong first call costs
+  // a permission card or a refusal and the loop then fights the runner
+  // (seven pipe/redirect/&& attempts in one 2026-11-29 session).
+  description:
+    'Run ONE program (no shell) in the workspace and return its output. There is no shell: `|`, `&&`, `;`, `>`, `source`, `cd` and glob/`~` expansion inside arguments do NOT work — put the program in cmd and its arguments in args (a space-separated string, or a JSON array when an argument contains spaces), one program per call, `cwd` instead of cd. To filter output in-process use the grep/head/tail params (grep="ERROR" tail="20" means the last 20 matching lines) instead of a pipe. '
+    + 'Built-in programs run on their own: ' + builtinSummaryLine() + '. '
+    + 'Any other program (ssh, rsync, ffmpeg, a project binary …) runs only when the user admits it: they approve it on the permission card ("allow once" / "allow <program> this session") or have a `run_command:<program>*` rule in permissions.allow — so calling it is correct, and a refusal means the user declined, not that you should retry. Shell interpreters (bash -c, sh, zsh, pwsh), sudo/su and rm are never run, approvals included (rm → delete_file; the user types shell lines themselves with the `!` prefix). '
+    + 'Installing a CLI or package is normal work: run the install through its package manager (brew, npm, pip, pipx, cargo, gem, go); the permission gate asks the user. Python: prefer `python3 -m pip`; on an "externally-managed-environment" (PEP 668) error create a venv once (cmd="python3" args="-m venv .venv") and then call `.venv/bin/pip` / `.venv/bin/python` directly — never `source .venv/bin/activate`. Never kill or restart processes you do not own on a shared or remote host.',
   parameters: [
-    { name: 'cmd', description: 'The command to run (e.g. "npm", "tsc", "git")', required: true },
-    { name: 'args', description: 'Space-separated arguments (e.g. "run build", "status", "--noEmit")' },
-    { name: 'cwd', description: 'Working directory relative to workspace root (optional)' }
+    { name: 'cmd', description: 'The program to run (e.g. "npm", "tsc", "git"). Just the program — arguments go in args.', required: true },
+    { name: 'args', description: 'Arguments: a space-separated string (quotes group words: -m "two words") or a JSON array of strings (["-m", "two words"]).' },
+    { name: 'cwd', description: 'Working directory, relative to the workspace root or absolute (optional; this replaces `cd`).' },
+    { name: 'grep', description: 'Optional regex (JavaScript syntax, case-sensitive unless (?i)…): keep only stdout lines that match. In-process — use this instead of `| grep`.' },
+    { name: 'head', description: 'Optional: keep only the first N lines of stdout (after grep). Use instead of `| head -N`.' },
+    { name: 'tail', description: 'Optional: keep only the last N lines of stdout (after grep and head). Use instead of `| tail -N`.' }
   ],
   async execute(params, ctx: ToolExecutionContext): Promise<ToolResult> {
     const rawCmd = params.cmd?.trim();
@@ -2561,24 +2808,34 @@ const runCommandTool: AgentTool = {
       argsString = argsString ? `${inlineArgs} ${argsString}` : inlineArgs;
     }
 
-    const baseCmd = cmd.split('/').pop() ?? cmd;
-    if (!ALLOWED_COMMANDS.has(baseCmd)) {
-      return { output: rejectionMessage(baseCmd), isError: true };
-    }
-
-    const fullCommand = preparsedArgs
-      ? `${cmd} ${preparsedArgs.join(' ')}`.trim()
-      : `${cmd} ${argsString}`.trim();
-    for (const blocked of BLOCKED_PATTERNS) {
-      if (blocked.test(fullCommand)) {
-        return { output: `Error: command contains a blocked pattern (${blocked.source})`, isError: true };
-      }
-    }
+    const baseCmd = commandBaseName(cmd);
+    // Forbidden first (shells, sudo, rm): no host hook and no approval
+    // admits these, and the message tells the model the real shape.
+    const forbidden = forbiddenCommandReason(baseCmd);
+    if (forbidden) {return { output: forbidden, isError: true };}
 
     const args = preparsedArgs ?? (argsString ? shellTokenize(argsString) : []);
     if (inlineCode !== undefined && codeFlag) {
       args.unshift(codeFlag, inlineCode);
       inlineCode = undefined;
+    }
+    // A pipe, redirect or chain cannot work without a shell: refuse before
+    // spawning, with the in-process alternative, instead of handing `|` to
+    // the program and returning its confused error.
+    const operators = shellOperatorRefusal(args);
+    if (operators) {return { output: operators, isError: true };}
+
+    // Built in, or admitted by the host for this call (an approval, a
+    // `run_command:<program>*` rule, the command sandbox).
+    if (!ALLOWED_COMMANDS.has(baseCmd) && ctx.commandAllowed?.(baseCmd, [baseCmd, ...args]) !== true) {
+      return { output: rejectionMessage(baseCmd), isError: true };
+    }
+
+    const fullCommand = `${cmd} ${args.join(' ')}`.trim();
+    for (const blocked of BLOCKED_PATTERNS) {
+      if (blocked.test(fullCommand)) {
+        return { output: `Error: command contains a blocked pattern (${blocked.source})`, isError: true };
+      }
     }
     // An interpreter with no script, no -c/-e and no module reads its program
     // from stdin; commands here get no stdin, so it exits 0 having run
@@ -2615,10 +2872,18 @@ const runCommandTool: AgentTool = {
       ? (isAbsolutePath(params.cwd) ? params.cwd : `${ctx.workspaceRoot}/${params.cwd}`)
       : ctx.workspaceRoot;
 
+    // In-process stdout filters: the no-shell replacement for `| grep`,
+    // `| head`, `| tail`. Validated before the command runs so a bad regex
+    // does not cost a run.
+    const filters = parseOutputFilters(params);
+    if ('error' in filters) {return { output: filters.error, isError: true };}
+
     try {
-      const { stdout, stderr, exitCode } = await ctx.runCommand(cmd, args, cwd);
+      const { stdout: rawStdout, stderr, exitCode } = await ctx.runCommand(cmd, args, cwd);
+      const filtered = applyOutputFilters(rawStdout, filters);
+      const stdout = filtered.text;
       const combined = [
-        stdout.trim() ? `stdout:\n${stdout.trim()}` : '',
+        stdout.trim() ? `stdout${filtered.note}:\n${stdout.trim()}` : filtered.note ? `stdout${filtered.note}: (no lines left)` : '',
         stderr.trim() ? `stderr:\n${stderr.trim()}` : '',
         `exit code: ${exitCode}`
       ].filter(Boolean).join('\n\n');
@@ -2709,21 +2974,14 @@ const watchCommandTool: AgentTool = {
       argsString = argsString ? `${inlineArgs} ${argsString}` : inlineArgs;
     }
 
-    const baseCmd = cmd.split('/').pop() ?? cmd;
-    if (!ALLOWED_COMMANDS.has(baseCmd)) {
-      return { output: rejectionMessage(baseCmd), isError: true };
-    }
-
-    const fullCommand = preparsedArgs
-      ? `${cmd} ${preparsedArgs.join(' ')}`.trim()
-      : `${cmd} ${argsString}`.trim();
-    for (const blocked of BLOCKED_PATTERNS) {
-      if (blocked.test(fullCommand)) {
-        return { output: `Error: command contains a blocked pattern (${blocked.source})`, isError: true };
-      }
-    }
-
+    const baseCmd = commandBaseName(cmd);
     const args = preparsedArgs ?? (argsString ? shellTokenize(argsString) : []);
+    // Same gate as run_command: forbidden programs, shell operators, then
+    // built-in or host-admitted.
+    const refusal = runCommandRefusal(cmd, args, ctx);
+    if (refusal) {return { output: refusal, isError: true };}
+
+    const fullCommand = `${cmd} ${args.join(' ')}`.trim();
     const cwd = params.cwd
       ? (isAbsolutePath(params.cwd) ? params.cwd : `${ctx.workspaceRoot}/${params.cwd}`)
       : ctx.workspaceRoot;

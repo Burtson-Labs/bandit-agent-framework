@@ -198,6 +198,7 @@ export {
 } from './securityGuard';
 export {
   classifyRisk,
+  criticalFindings,
   type RiskTier,
   type RiskAssessment,
   type RiskContext
@@ -257,9 +258,12 @@ export { buildTaskTool, buildCheckTaskTool, buildListTasksTool, type TaskToolOpt
 export {
   buildTestRunTool,
   detectTestFramework,
+  detectTestTarget,
   buildTestCommand,
   parseTestOutput,
   type TestFramework,
+  type TestTarget,
+  type RTestEntry,
   type ParsedTestSummary
 } from './tools/testRunTool';
 export {

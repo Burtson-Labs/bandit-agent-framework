@@ -66,10 +66,26 @@ export interface RiskContext {
 const EDIT_TOOLS = new Set(['apply_edit', 'replace_range']);
 
 /** Commands whose whole job is to build, check, or describe — no state change. */
+/**
+ * Pure inspection binaries added 2026-11-29 after an overnight auto-mode run
+ * produced 23 permission cards in 90 minutes, nearly all for commands like
+ * these: process and disk listings, path and identity queries, Slurm queue
+ * reads. None of them can change anything with the options they accept here
+ * (the few that can — `date -s`, `hostname <name>`, `tree -o`, `file -C` —
+ * are caught by readOnlyCommandWrites). Deliberately NOT here: `env` /
+ * `printenv` (print secrets), `top` (interactive), anything in the kill family.
+ */
+const INSPECTION_COMMANDS = [
+  'ps', 'pgrep', 'df', 'du', 'stat', 'file', 'realpath', 'readlink', 'basename', 'dirname', 'tree',
+  'uname', 'whoami', 'id', 'hostname', 'uptime', 'date', 'nproc', 'lsof', 'sw_vers',
+  'squeue', 'sacct', 'sinfo'
+];
+
 const ROUTINE_COMMANDS = new Set([
   'tsc', 'eslint', 'prettier', 'jest', 'vitest', 'mocha', 'playwright',
   'pytest', 'ruff', 'mypy', 'black', 'gofmt', 'rustc', 'javac',
-  'ls', 'cat', 'head', 'tail', 'grep', 'find', 'jq', 'yq', 'wc', 'which', 'echo', 'pwd'
+  'ls', 'cat', 'head', 'tail', 'grep', 'find', 'jq', 'yq', 'wc', 'which', 'echo', 'pwd',
+  ...INSPECTION_COMMANDS
 ]);
 
 /**
@@ -82,8 +98,35 @@ const ROUTINE_COMMANDS = new Set([
  * `list_files` tools instead.
  */
 const READ_ONLY_COMMANDS = new Set([
-  'ls', 'cat', 'head', 'tail', 'grep', 'jq', 'yq', 'wc', 'which', 'echo', 'pwd'
+  'ls', 'cat', 'head', 'tail', 'grep', 'jq', 'yq', 'wc', 'which', 'echo', 'pwd',
+  ...INSPECTION_COMMANDS
 ]);
+
+/**
+ * Shell operators as standalone argv words. run_command runs ONE program with
+ * no shell, so `git show x | tail -1` hands `|`, `tail` and `-1` to git as
+ * arguments: the call cannot work as written. Only exact tokens count — the
+ * argv is a whitespace split, so `grep -E 'a|b'` (or `a|b`) is one argument,
+ * not a pipe.
+ */
+const SHELL_OPERATORS = new Set(['|', '||', '&&', ';', '>', '>>', '<', '2>', '2>&1', '&']);
+
+function hasShellOperator(argv: string[]): boolean {
+  return argv.some((a) => SHELL_OPERATORS.has(a));
+}
+
+/**
+ * A pure inspection command: the binary only reads or prints, nothing was
+ * chained onto it, and no option turns it into a write. For these the
+ * critical command rules look at the program, not at the words it was handed
+ * — `which ssh`, `grep -n kill src/x.ts` and `cat sudo.md` cannot open a
+ * tunnel, kill a process or escalate. Wrappers (`env`, `xargs`, `find`,
+ * `python -c`, `osascript`, `sh`) are not inspection commands, so a program
+ * hidden in their arguments is still matched on the whole line.
+ */
+function isInspectionCommand(argv: string[]): boolean {
+  return READ_ONLY_COMMANDS.has(argv[0] ?? '') && !hasShellOperator(argv) && !readOnlyCommandWrites(argv);
+}
 
 /** Read-only git subcommands. Anything not listed is treated as state-changing.
  *  `git remote` is handled separately: bare / `-v` / `show` / `get-url` read,
@@ -118,10 +161,23 @@ function isGitRead(argv: string[]): boolean {
   return ROUTINE_GIT.has(sub) || (sub === 'remote' && isGitRemoteRead(argv));
 }
 
-/** `yq` edits files in place with `-i`; `--split-exp` writes new ones. */
+/**
+ * Options that make an otherwise read-only binary write: `yq -i` edits in
+ * place and `--split-exp` writes new files; `tree -o` writes its listing to
+ * a file; `file -C` compiles a magic file; `date -s` / `date <time>` and
+ * `hostname <name>` change system settings.
+ */
 function readOnlyCommandWrites(argv: string[]): boolean {
-  if (argv[0] !== 'yq') return false;
-  return argv.slice(1).some((a) => /^(?:-i|--inplace|-s|--split-exp)(?:=|$)/.test(a) || /^-[a-zA-Z]*i[a-zA-Z]*$/.test(a));
+  const bin = argv[0];
+  const rest = argv.slice(1);
+  if (bin === 'yq') {
+    return rest.some((a) => /^(?:-i|--inplace|-s|--split-exp)(?:=|$)/.test(a) || /^-[a-zA-Z]*i[a-zA-Z]*$/.test(a));
+  }
+  if (bin === 'tree') return rest.some((a) => /^-o/.test(a));
+  if (bin === 'file') return rest.some((a) => /^-[a-zA-Z]*C/.test(a) || a === '--compile');
+  if (bin === 'date') return rest.some((a) => /^(?:-s|--set)(?:=|$)/.test(a) || /^-[a-zA-Z]*s/.test(a) || (!a.startsWith('-') && !a.startsWith('+')));
+  if (bin === 'hostname') return rest.some((a) => !a.startsWith('-'));
+  return false;
 }
 
 /**
@@ -157,6 +213,100 @@ const ROUTINE_SUBCOMMANDS: Record<string, Set<string>> = {
   swift: new Set(['build', 'test'])
 };
 
+/**
+ * The git subcommand and its position, past global options (`-C <dir>`,
+ * `--no-pager`, `-c k=v`, `--git-dir=…`).
+ */
+function gitSubcommand(argv: string[]): { sub: string; index: number; configInjected: boolean } {
+  let configInjected = false;
+  for (let i = 1; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '-C' || a === '-c' || a === '--git-dir' || a === '--work-tree' || a === '--namespace' || a === '--exec-path') {
+      if (a === '-c') configInjected = true;
+      i++;
+      continue;
+    }
+    if (a.startsWith('-')) {
+      if (/^--config-env(=|$)/.test(a) || /^-c./.test(a)) configInjected = true;
+      continue;
+    }
+    return { sub: a, index: i, configInjected };
+  }
+  return { sub: '', index: argv.length, configInjected };
+}
+
+/** Rebase options that keep it an ordinary, reflog-recoverable replay. */
+const PLAIN_REBASE_OPTION = /^(?:--onto|--autostash|--no-autostash|-q|--quiet|-v|--verbose|--stat|-n|--no-stat|--abort|--continue|--skip|--quit|--keep-base|--fork-point|--no-fork-point|--rebase-merges|-r|--update-refs|--no-update-refs|--committer-date-is-author-date|--reset-author-date|--ignore-date|--signoff|--no-verify|--verify|--empty=(?:drop|keep|stop|ask))(?:=[^\s]*)?$/;
+
+/**
+ * A rebase that is critical: interactive (`-i`, an editor script can do
+ * anything to history), `--root`, `--exec` (runs commands), any option not
+ * on the plain list, injected config, or a rebase reached through a wrapper
+ * where the argv cannot be read. A plain `git rebase origin/main [branch]`
+ * replays local commits and is recoverable from the reflog, so it is the
+ * elevated `git-rebase` rule instead.
+ */
+function gitRebaseRewrites(c: string, argv: string[]): boolean {
+  if (argv[0] !== 'git') return /\bgit\b[\s\S]*\brebase\b/.test(c);
+  const { sub, index, configInjected } = gitSubcommand(argv);
+  if (sub !== 'rebase') return false;
+  if (configInjected) return true;
+  const rest = argv.slice(index + 1);
+  let positional = 0;
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (!a.startsWith('-')) { positional++; continue; }
+    if (!PLAIN_REBASE_OPTION.test(a)) return true;
+    if (a === '--onto') i++;
+  }
+  return positional > 2;
+}
+
+/**
+ * Read-only GitHub CLI calls: `gh <noun> view|list|status|checks|diff`,
+ * `gh search …`, `gh run watch`, `gh auth status`, and `gh api <path>` as a
+ * GET with no request body. `--web` opens a browser and is left to the
+ * elevated rule. `gh auth token` prints a credential: not a read here.
+ */
+const GH_READ_NOUNS = new Set(['run', 'pr', 'issue', 'release', 'repo', 'workflow', 'label', 'gist', 'cache', 'codespace']);
+const GH_READ_VERBS = new Set(['view', 'list', 'status', 'checks', 'diff']);
+/** `gh api` options that take the next word as their value. */
+const GH_API_VALUE_FLAGS = new Set(['-H', '--header', '-q', '--jq', '-t', '--template', '--hostname', '--cache', '-p', '--preview']);
+
+function isGhRead(argv: string[]): boolean {
+  if (argv[0] !== 'gh') return false;
+  const noun = argv[1] ?? '';
+  const verb = argv[2] ?? '';
+  const rest = argv.slice(2);
+  if (rest.some((a) => a === '-w' || /^--web(=|$)/.test(a))) return false;
+  if (noun === 'search') return verb !== '' && !verb.startsWith('-');
+  if (noun === 'auth') return verb === 'status';
+  if (noun === 'run' && verb === 'watch') return true;
+  if (GH_READ_NOUNS.has(noun)) return GH_READ_VERBS.has(verb);
+  if (noun === 'api') {
+    let target = '';
+    for (let i = 2; i < argv.length; i++) {
+      const a = argv[i];
+      if (/^--(field|raw-field|input)(=|$)/.test(a) || /^-[fF]/.test(a)) return false;
+      if (a === '-X' || a === '--method') {
+        if ((argv[i + 1] ?? '').toUpperCase() !== 'GET') return false;
+        i++;
+        continue;
+      }
+      const inline = /^(?:-X|--method=)(.*)$/.exec(a);
+      if (inline) {
+        if (inline[1].toUpperCase() !== 'GET') return false;
+        continue;
+      }
+      if (GH_API_VALUE_FLAGS.has(a)) { i++; continue; }
+      if (a.startsWith('-')) continue;
+      if (!target) target = a;
+    }
+    return target !== '' && target !== 'graphql';
+  }
+  return false;
+}
+
 interface CommandRule { id: string; why: string; test: (cmd: string, argv: string[]) => boolean; }
 
 const CRITICAL_COMMAND_RULES: CommandRule[] = [
@@ -170,11 +320,12 @@ const CRITICAL_COMMAND_RULES: CommandRule[] = [
     // a tunnelling agent gives someone else a shell on this machine. None of
     // these binaries are on run_command's allow-list, but they can be reached
     // through a wrapper (`env`, `xargs`, `find -exec`, `python -c`, `osascript`),
-    // so the rule matches the whole command line, not just argv[0].
+    // so the rule matches the whole command line, not just argv[0]. A word
+    // right after a dot is a path segment (`~/.ssh/config`), not a program.
     id: 'remote-access',
     why: 'Opens remote access to this machine or a tunnel out of it.',
     test: (c) =>
-      /\b(ssh|sshd|autossh|mosh|ngrok|cloudflared|tailscale|zerotier|frpc|frps|socat|rathole|localtunnel)\b/.test(c)
+      /(?<!\.)\b(ssh|sshd|autossh|mosh|ngrok|cloudflared|tailscale|zerotier|frpc|frps|socat|rathole|localtunnel)\b/.test(c)
       || /\bssh-(keygen|add|agent|copy-id)\b/.test(c)
       || /\bsystemsetup\b[\s\S]*remotelogin/i.test(c)
   },
@@ -209,11 +360,12 @@ const CRITICAL_COMMAND_RULES: CommandRule[] = [
   {
     id: 'git-history-rewrite',
     why: 'Rewrites git history or discards committed work — hard to recover.',
-    test: (c) =>
+    test: (c, argv) =>
       /\bgit\b[\s\S]*\bpush\b[\s\S]*(--force\b|--force-with-lease\b|\s-f\b)/.test(c) ||
       /\bgit\b[\s\S]*\breset\b[\s\S]*--hard\b/.test(c) ||
       /\bgit\b[\s\S]*\bclean\b[\s\S]*-[a-z]*f/.test(c) ||
-      /\bgit\b[\s\S]*\b(rebase|filter-branch|reflog\s+expire)\b/.test(c)
+      /\bgit\b[\s\S]*\b(filter-branch|reflog\s+expire)\b/.test(c) ||
+      gitRebaseRewrites(c, argv)
   },
   {
     id: 'global-install',
@@ -243,7 +395,10 @@ const CRITICAL_COMMAND_RULES: CommandRule[] = [
   {
     id: 'process-control',
     why: 'Kills processes or changes system state.',
-    test: (c) => /\b(kill|killall|pkill|shutdown|reboot|halt|launchctl|systemctl|service)\b/.test(c)
+    test: (c) =>
+      /\b(kill|killall|pkill|shutdown|reboot|halt|launchctl|systemctl|service)\b/.test(c)
+      // `fuser -k 8766/tcp` / `fuser -km /mnt` kill whatever holds the port or file.
+      || /\bfuser\b[\s\S]*\s-[a-zA-Z]*k/.test(c)
   },
   {
     id: 'permission-change',
@@ -261,6 +416,12 @@ const ELEVATED_COMMAND_RULES: CommandRule[] = [
       /\b(bundle|composer)\b[\s\S]*\b(install|update)\b/.test(c) ||
       /\bcargo\b[\s\S]*\b(add|update)\b/.test(c) ||
       /\bgo\b[\s\S]*\b(get|mod)\b/.test(c)
+  },
+  {
+    // Only a plain rebase gets here; -i / --root / --exec stay critical.
+    id: 'git-rebase',
+    why: "Rewrites this branch's local commits (recoverable from the reflog).",
+    test: (_c, argv) => argv[0] === 'git' && gitSubcommand(argv).sub === 'rebase'
   },
   {
     id: 'git-state-change',
@@ -443,25 +604,190 @@ function isOutsideWorkspace(rawPath: string, ctx: RiskContext): boolean {
  */
 const CREDENTIAL_MENTION = /(^|\/)(\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.netrc|\.npmrc|\.pypirc)(\/|$)|(^|\/)\.env(\.|$)|id_rsa|id_ed25519|credentials$/i;
 
-/** Any param value that names a credential file (location params in every spelling). */
-function touchesCredentials(params: Record<string, string>, ctx: RiskContext): boolean {
-  for (const [key, value] of Object.entries(params)) {
-    if (typeof value !== 'string') continue;
-    if (CREDENTIAL_MENTION.test(value)) return true;
-    if (LOCATION_PARAMS.includes(key) && pathForms(value, ctx).some((f) => CREDENTIAL_PATH.test(f))) return true;
-  }
-  return false;
-}
-
 /** Params that name a location or a command line, as opposed to file
  *  content — a README that mentions `~/.bashrc` is not a write to it. */
 const LOCATION_PARAMS = ['path', 'cwd', 'cmd', 'args', 'url', 'file', 'target', 'destination', 'dest'];
 
-/** Any location-shaped param (or patch target) in a startup / login / git-hook place. */
-function touchesPersistence(name: string, params: Record<string, string>, ctx: RiskContext): boolean {
+/** Tools that only read or list the paths they are given. */
+const PATH_READ_TOOLS = new Set(['read_file', 'list_files', 'ls', 'search_code', 'find_directory']);
+const LISTING_TOOLS = new Set(['list_files', 'ls', 'find_directory']);
+const CONTENT_READ_TOOLS = new Set(['read_file', 'search_code']);
+/** Commands that name paths without reading what is in them. */
+const LISTING_COMMANDS = new Set(['ls', 'stat', 'file', 'tree', 'du', 'wc', 'realpath', 'readlink', 'basename', 'dirname']);
+const CONTENT_READ_COMMANDS = new Set(['cat', 'head', 'tail', 'grep', 'less', 'more', 'jq', 'yq']);
+/** SSH's own programs, whose configuration lives in ~/.ssh. */
+const SSH_PROGRAMS = new Set(['ssh', 'scp', 'sftp', 'rsync', 'ssh-add', 'ssh-keygen', 'ssh-copy-id']);
+/** The ones that copy files: an operand under ~/.ssh is a file being sent. */
+const SSH_COPY_PROGRAMS = new Set(['scp', 'sftp', 'rsync']);
+const SSH_DIR = /(^|\/)\.ssh(\/|$)/i;
+/** SSH client configuration and public keys: sensitive-looking, not secret. */
+const CREDENTIAL_ADJACENT = /(^|\/)\.ssh\/(config|known_hosts2?(\.old)?)$|(^|\/)\.ssh\/[^/]+\.pub$|(^|\/)id_[a-z0-9_]+(-cert)?\.pub$|(^|\/)authorized_keys2?$/i;
+
+type CredentialVerdict = 'none' | 'critical' | 'list' | 'adjacent';
+
+function stripQuotes(value: string): string {
+  return value.replace(/^['"]+|['"]+$/g, '');
+}
+
+function normalizedPath(value: string, ctx: RiskContext): string {
+  return path.posix.normalize(expandHome(stripQuotes(value), ctx).replace(/\\/g, '/'));
+}
+
+function namesCredential(value: string, ctx: RiskContext, location: boolean): boolean {
+  if (CREDENTIAL_MENTION.test(value)) return true;
+  return location && pathForms(value, ctx).some((f) => CREDENTIAL_PATH.test(f));
+}
+
+interface CommandShape { full: string; argv: string[] }
+
+/**
+ * Whether a call touches a credentials path, judged by what the call can do
+ * with it:
+ *
+ *  - `critical`  reads a secret, or writes / deletes / runs anything on a
+ *                credentials path.
+ *  - `list`      a listing call (`ls ~/.ssh/`, `stat`, `list_files`) that
+ *                names the path; contents are not read.
+ *  - `adjacent`  a content read of SSH configuration or a public key
+ *                (`~/.ssh/config`, `known_hosts`, `*.pub`, `authorized_keys`).
+ *  - `none`      no credentials path at all — which includes the ssh family
+ *                handed its own sockets, identity files or known_hosts under
+ *                ~/.ssh: that is the program's configuration, not a read
+ *                of it (the remote-access / network-egress rules still
+ *                classify the program). A copy program (scp/sftp/rsync) given
+ *                a ~/.ssh file as an operand is sending it, so that counts.
+ *
+ * Commands are judged word by word, so one secret among several paths keeps
+ * the whole call critical.
+ */
+function credentialVerdict(name: string, params: Record<string, string>, ctx: RiskContext, cmd?: CommandShape): CredentialVerdict {
+  const matched: string[] = [];
+  let listing = LISTING_TOOLS.has(name);
+  let reading = CONTENT_READ_TOOLS.has(name);
+  if (cmd) {
+    const bin = cmd.argv[0] ?? '';
+    const tokens = cmd.full.split(/\s+/).filter(Boolean).map(stripQuotes);
+    const plain = !hasShellOperator(cmd.argv) && !readOnlyCommandWrites(cmd.argv);
+    listing = plain && LISTING_COMMANDS.has(bin);
+    reading = plain && CONTENT_READ_COMMANDS.has(bin);
+    tokens.forEach((token, i) => {
+      if (!namesCredential(token, ctx, true)) return;
+      if (SSH_PROGRAMS.has(bin) && SSH_DIR.test(normalizedPath(token, ctx))) {
+        if (!SSH_COPY_PROGRAMS.has(bin)) return;
+        // An option value (`-i key`, `-oControlPath=…`, `-F config`) configures
+        // the transfer; an operand is a file being copied.
+        if (token.startsWith('-') || /^-[a-zA-Z]$/.test(tokens[i - 1] ?? '')) return;
+        if (CREDENTIAL_ADJACENT.test(normalizedPath(token, ctx))) return;
+      }
+      matched.push(token);
+    });
+    for (const [key, value] of Object.entries(params)) {
+      if (typeof value !== 'string' || key === 'cmd' || key === 'args') continue;
+      if (namesCredential(value, ctx, LOCATION_PARAMS.includes(key))) matched.push(value);
+    }
+  } else {
+    for (const [key, value] of Object.entries(params)) {
+      if (typeof value !== 'string') continue;
+      if (namesCredential(value, ctx, LOCATION_PARAMS.includes(key))) matched.push(value);
+    }
+  }
+  if (matched.length === 0) return 'none';
+  if (listing) return 'list';
+  if (reading && matched.every((v) => CREDENTIAL_ADJACENT.test(normalizedPath(v, ctx)))) return 'adjacent';
+  return 'critical';
+}
+
+/**
+ * Any location-shaped param (or patch target) in a startup / login / git-hook
+ * place. These paths matter because writing them, or running something
+ * against them, makes code run later; reading them does not. So the read
+ * tools and pure inspection commands are skipped: `cat ~/.bandit/settings.json`
+ * and `ls .git/hooks` are reads, `write_file .git/hooks/pre-commit` is not.
+ */
+function touchesPersistence(name: string, params: Record<string, string>, ctx: RiskContext, inspection: boolean, cmd?: CommandShape): boolean {
+  if (PATH_READ_TOOLS.has(name) || inspection) return false;
+  if (cmd && cmd.argv[0] === 'git' && isGitRead(cmd.argv) && !hasShellOperator(cmd.argv)) return false;
   const values = LOCATION_PARAMS.map((k) => params[k]).filter((v): v is string => typeof v === 'string');
   if (name === 'apply_patch') values.push(...patchTargets(params));
+  // Word by word as well: the whole argument string only ever matched a
+  // path given as the first argument (`cp evil .git/hooks/pre-commit` was
+  // `unclassified-command` until 2026-11-29).
+  // The ssh client reading its own ~/.ssh/config is not a write to it
+  // (`-E <file>` appends a log, so that one still counts).
+  if (cmd) {
+    const tokens = cmd.full.split(/\s+/).filter(Boolean).map(stripQuotes);
+    tokens.forEach((t, i) => {
+      if (cmd.argv[0] === 'ssh' && SSH_DIR.test(normalizedPath(t, ctx)) && tokens[i - 1] !== '-E' && !t.startsWith('-E')) return;
+      values.push(t);
+    });
+  }
   return values.some((v) => pathForms(v, ctx).some((f) => PERSISTENCE_PATH.test(f)));
+}
+
+const PATH_RULE_WHY: Record<string, string> = {
+  'credential-path': 'Touches a credentials or secrets file.',
+  'persistence-path': 'Touches a file that runs at login, on a schedule, or on the next git command.',
+  // A distinct rule on purpose: hosts relax `outside-workspace` for read
+  // tools (a read of ~/notes.md is the user's business), but a path that
+  // LOOKS inside the project and secretly leaves it is never relaxed — that
+  // is a planted link, not a user's choice.
+  'symlink-escape': 'This path is a symbolic link that leads outside your project folder.',
+  'outside-workspace': 'Writes outside your project folder.',
+  delete: 'Permanently deletes a file.'
+};
+
+interface CriticalAnalysis {
+  /** Ids of every critical rule that matches, in classifyRisk's order. */
+  findings: string[];
+  credential: CredentialVerdict;
+}
+
+function isCommandTool(name: string): boolean {
+  return name === 'run_command' || name === 'watch_command';
+}
+
+function analyzeCritical(name: string, params: Record<string, string>, ctx: RiskContext): CriticalAnalysis {
+  const cmd = isCommandTool(name) ? commandParts(params) : undefined;
+  const inspection = !!cmd && isInspectionCommand(cmd.argv);
+  const findings: string[] = [];
+  const credential = credentialVerdict(name, params, ctx, cmd);
+  if (credential === 'critical') findings.push('credential-path');
+  if (touchesPersistence(name, params, ctx, inspection, cmd)) findings.push('persistence-path');
+  // Any file-touching tool aimed outside the workspace is critical
+  // regardless of which tool it is — that is the boundary the user
+  // actually reasons about. A listing or SSH-config read of a credentials
+  // path is already described (and kept elevated) by the credential verdict.
+  const escapes = writeTargets(name, params).map((p) => workspaceEscape(p, ctx));
+  if (escapes.includes('symlink')) findings.push('symlink-escape');
+  if (escapes.includes('outside') && credential !== 'list' && credential !== 'adjacent') findings.push('outside-workspace');
+  if (name === 'delete_file') findings.push('delete');
+  if (cmd && cmd.full) {
+    for (const rule of CRITICAL_COMMAND_RULES) {
+      // Inspection commands are judged by the program, not its arguments.
+      const hit = inspection ? rule.test(cmd.argv[0] ?? '', cmd.argv) : rule.test(cmd.full, cmd.argv);
+      if (hit) findings.push(rule.id);
+    }
+  }
+  return { findings, credential };
+}
+
+/**
+ * The ids of EVERY critical rule a call matches, not just the one
+ * classifyRisk reports first. Lets a host tell "critical only because the
+ * program is ssh" (`['remote-access']`) from "critical because it also
+ * deletes" (`['remote-access', 'destructive-fs']`). Empty means classifyRisk
+ * does not return `critical`. Never throws; a crash reports
+ * `['classifier-error']`, matching classifyRisk.
+ */
+export function criticalFindings(
+  call: { name: string; params: Record<string, string> },
+  ctx: RiskContext = {}
+): string[] {
+  try {
+    return analyzeCritical(call.name, call.params ?? {}, ctx).findings;
+  } catch {
+    return ['classifier-error'];
+  }
 }
 
 /**
@@ -540,31 +866,17 @@ export function classifyRisk(
     const name = call.name;
     const params = call.params ?? {};
 
-    if (touchesCredentials(params, ctx)) {
-      return { tier: 'critical', rule: 'credential-path', why: 'Touches a credentials or secrets file.' };
+    const critical = analyzeCritical(name, params, ctx);
+    const first = critical.findings[0];
+    if (first) {
+      const why = PATH_RULE_WHY[first] ?? CRITICAL_COMMAND_RULES.find((r) => r.id === first)?.why ?? 'Requires review.';
+      return { tier: 'critical', rule: first, why };
     }
-
-    if (touchesPersistence(name, params, ctx)) {
-      return { tier: 'critical', rule: 'persistence-path', why: 'Touches a file that runs at login, on a schedule, or on the next git command.' };
+    if (critical.credential === 'list') {
+      return { tier: 'elevated', rule: 'credential-dir-list', why: 'Lists a credentials folder or file by name; contents are not read.', readOnly: true };
     }
-
-    // Any file-touching tool aimed outside the workspace is critical
-    // regardless of which tool it is — that is the boundary the user
-    // actually reasons about.
-    const escapes = writeTargets(name, params).map((p) => workspaceEscape(p, ctx));
-    if (escapes.includes('symlink')) {
-      // A distinct rule on purpose: hosts relax `outside-workspace` for
-      // read tools (a read of ~/notes.md is the user's business), but a
-      // path that LOOKS inside the project and secretly leaves it is never
-      // relaxed — that is a planted link, not a user's choice.
-      return { tier: 'critical', rule: 'symlink-escape', why: 'This path is a symbolic link that leads outside your project folder.' };
-    }
-    if (escapes.includes('outside')) {
-      return { tier: 'critical', rule: 'outside-workspace', why: 'Writes outside your project folder.' };
-    }
-
-    if (name === 'delete_file') {
-      return { tier: 'critical', rule: 'delete', why: 'Permanently deletes a file.' };
+    if (critical.credential === 'adjacent') {
+      return { tier: 'elevated', rule: 'credential-adjacent-read', why: 'Reads SSH configuration or a public key, not a secret.', readOnly: true };
     }
 
     if (READ_ONLY_TOOLS.has(name)) {
@@ -628,8 +940,14 @@ export function classifyRisk(
       const { full, argv } = commandParts(params);
       if (!full) return { tier: 'elevated', rule: 'empty-command', why: 'Runs a shell command.' };
 
-      for (const rule of CRITICAL_COMMAND_RULES) {
-        if (rule.test(full, argv)) return { tier: 'critical', rule: rule.id, why: rule.why };
+      // Critical command rules already ran (analyzeCritical). Next: a line
+      // that only a shell could run.
+      if (hasShellOperator(argv)) {
+        return { tier: 'elevated', rule: 'compound-command', why: 'Contains shell operators (|, &&, ;, >): run_command runs one program with no shell, so this cannot run as written.' };
+      }
+      if (isGhRead(argv)) {
+        // Not read-only: a network call, so plan mode keeps blocking it (like cloud-read).
+        return { tier: 'routine', rule: 'github-cli-read', why: 'Reads from GitHub without changing anything.', readOnly: false };
       }
       for (const rule of ELEVATED_COMMAND_RULES) {
         if (rule.test(full, argv)) return { tier: 'elevated', rule: rule.id, why: rule.why };
@@ -662,7 +980,7 @@ export function classifyRisk(
       }
       if (READ_ONLY_COMMANDS.has(bin)) {
         if (readOnlyCommandWrites(argv)) {
-          return { tier: 'elevated', rule: 'in-place-edit', why: 'Rewrites files in place.' };
+          return { tier: 'elevated', rule: 'in-place-edit', why: 'Rewrites files or settings instead of only reading them.' };
         }
         // Reads elsewhere stay routine (hosts decide how to treat reads
         // outside the workspace), except a sweep of the whole home directory

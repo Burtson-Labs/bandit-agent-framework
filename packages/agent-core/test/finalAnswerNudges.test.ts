@@ -14,7 +14,7 @@
  *   - `askUserAvailable: false` is a hard no-op
  */
 import { describe, expect, it } from 'vitest';
-import { tryAnnounceIntentNudge, tryAskUserNudge } from '../src/tools/loop/finalAnswerNudges';
+import { tryAnnounceIntentNudge, tryAskUserNudge, looksLikeBackgroundHandoff } from '../src/tools/loop/finalAnswerNudges';
 import { buildEmitRecorder } from './_helpers';
 
 describe('tryAnnounceIntentNudge', () => {
@@ -131,5 +131,85 @@ describe('tryAskUserNudge', () => {
       askUserAvailable: true
     });
     expect(result.fired).toBe(false);
+  });
+});
+
+// 2026-11-29 overnight CLI session (bv3c): good answers that had just
+// started a background job were nudged / bannered as announce-and-stall.
+describe('looksLikeBackgroundHandoff', () => {
+  it('matches the overnight hand-off sentences', () => {
+    expect(looksLikeBackgroundHandoff(
+      "I'll wait for the background task to wake the session on completion rather than poll repeatedly. I'll report the result when it finishes."
+    )).toBe(true);
+    expect(looksLikeBackgroundHandoff(
+      'Patched the heartbeat. `cargo check` re-running (`bgmx1eqqel8`) on the VM.'
+    )).toBe(true);
+    expect(looksLikeBackgroundHandoff('Build started. Waiting for the build to finish.')).toBe(true);
+  });
+
+  it('only inspects the last two sentences', () => {
+    expect(looksLikeBackgroundHandoff(
+      'The background job finished earlier. I fixed the bug. Tests pass. Done.'
+    )).toBe(false);
+  });
+
+  it('does not match a genuine stall or plain answer', () => {
+    expect(looksLikeBackgroundHandoff('Let me check the config file.')).toBe(false);
+    expect(looksLikeBackgroundHandoff('Done. I updated the file and the tests pass.')).toBe(false);
+    expect(looksLikeBackgroundHandoff('')).toBe(false);
+  });
+});
+
+describe('tryAnnounceIntentNudge — background hand-off', () => {
+  it('does not fire when awaitingBackgroundWork is true', () => {
+    const { emit, events } = buildEmitRecorder();
+    const r = tryAnnounceIntentNudge({
+      finalResponse: "I'll keep watching the build; I'll report the result when it finishes.",
+      iteration: 1,
+      emit,
+      awaitingBackgroundWork: true
+    });
+    expect(r.fired).toBe(false);
+    expect(events).toEqual([]);
+  });
+
+  it('still fires on a genuine stall', () => {
+    const { emit } = buildEmitRecorder();
+    const r = tryAnnounceIntentNudge({ finalResponse: 'Let me check the config file.', iteration: 1, emit, awaitingBackgroundWork: false });
+    expect(r.fired).toBe(true);
+  });
+});
+
+describe('tryAskUserNudge — autonomous', () => {
+  it('interactive: tells the model to call ask_user', () => {
+    const { emit, events } = buildEmitRecorder();
+    const r = tryAskUserNudge({
+      finalResponse: 'Which workstream should I continue next?',
+      iteration: 0,
+      emit,
+      askUserAvailable: true,
+      autonomous: false
+    });
+    expect(r.fired).toBe(true);
+    expect(r.message?.content).toContain('Call the `ask_user` tool now');
+    expect((events[0].payload as { autonomous?: boolean }).autonomous).toBeUndefined();
+  });
+
+  it('autonomous: tells the model to choose the recommended option and continue', () => {
+    const { emit, events } = buildEmitRecorder();
+    const r = tryAskUserNudge({
+      finalResponse: 'Which workstream should I continue next?',
+      iteration: 0,
+      emit,
+      askUserAvailable: true,
+      autonomous: true
+    });
+    expect(r.fired).toBe(true);
+    expect(r.message?.content).toMatch(/^AUTOMATED HARNESS CHECK/);
+    expect(r.message?.content).toContain('AUTO MODE: the user is not at the terminal and will not pick an option.');
+    expect(r.message?.content).toContain('choose the recommended one yourself');
+    expect(r.message?.content).not.toContain('Call the `ask_user` tool now');
+    expect(events[0].type).toBe('tool_loop:ask_user_nudge');
+    expect((events[0].payload as { autonomous?: boolean }).autonomous).toBe(true);
   });
 });

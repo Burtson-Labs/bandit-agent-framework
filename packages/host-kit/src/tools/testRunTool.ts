@@ -5,7 +5,8 @@
  * through the output, and report fuzzily. Instead:
  *
  *   1. Auto-detect the framework from workspace files (vitest, jest,
- *      pytest, go, cargo, dotnet, npm-script fallback).
+ *      pytest, go, cargo, dotnet, R testthat, Julia, a Makefile `test`
+ *      target, npm-script fallback).
  *   2. Run the appropriate command (with an optional `pattern` to
  *      scope to specific tests / files).
  *   3. Parse the output into a tight summary: framework, cwd,
@@ -28,7 +29,24 @@ export type TestFramework =
   | 'go'
   | 'cargo'
   | 'dotnet'
+  | 'rscript'
+  | 'julia'
+  | 'make'
   | 'npm-script';
+
+const FRAMEWORK_NAMES = 'vitest, jest, pytest, go, cargo, dotnet, rscript, julia, make, npm-script';
+
+/**
+ * How an R project's tests are started, most specific first: its own runner
+ * script, the testthat convention file, or the bare tests/testthat folder.
+ */
+export type RTestEntry = 'tests/run_tests.R' | 'tests/testthat.R' | 'testthat-dir';
+
+export interface TestTarget {
+  framework: TestFramework;
+  /** Only for `rscript`: which entry point was found. */
+  rEntry?: RTestEntry;
+}
 
 const MAX_OUTPUT_BYTES = 16 * 1024;
 const MAX_FAILURE_SNIPPETS = 8;
@@ -44,6 +62,14 @@ export async function detectTestFramework(
   ctx: ToolExecutionContext,
   cwd: string
 ): Promise<TestFramework | null> {
+  return (await detectTestTarget(ctx, cwd))?.framework ?? null;
+}
+
+/** detectTestFramework plus the entry point details buildTestCommand needs. */
+export async function detectTestTarget(
+  ctx: ToolExecutionContext,
+  cwd: string
+): Promise<TestTarget | null> {
   // Read package.json once — used by vitest/jest detection AND by the
   // npm-script fallback. Tolerate JSON parse errors silently; some
   // monorepo roots have package.json with comments / pragma lines.
@@ -59,15 +85,15 @@ export async function detectTestFramework(
   // jest's matcher API on this codebase and more common in 2026) ────
   if (pkg) {
     const allDeps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
-    if (allDeps.vitest) return 'vitest';
-    if (allDeps.jest || allDeps['ts-jest']) return 'jest';
+    if (allDeps.vitest) return { framework: 'vitest' };
+    if (allDeps.jest || allDeps['ts-jest']) return { framework: 'jest' };
   }
   // Config-file probes for the (rare) case of zero-dep test setups.
   for (const candidate of ['vitest.config.ts', 'vitest.config.js', 'vitest.config.mjs']) {
-    if (await fileExists(ctx, `${cwd}/${candidate}`)) return 'vitest';
+    if (await fileExists(ctx, `${cwd}/${candidate}`)) return { framework: 'vitest' };
   }
   for (const candidate of ['jest.config.ts', 'jest.config.js', 'jest.config.mjs']) {
-    if (await fileExists(ctx, `${cwd}/${candidate}`)) return 'jest';
+    if (await fileExists(ctx, `${cwd}/${candidate}`)) return { framework: 'jest' };
   }
 
   // ── Python ──────────────────────────────────────────────────────────
@@ -76,21 +102,44 @@ export async function detectTestFramework(
     (await fileExists(ctx, `${cwd}/pyproject.toml`)) ||
     (await fileExists(ctx, `${cwd}/setup.cfg`))
   ) {
-    return 'pytest';
+    return { framework: 'pytest' };
   }
 
   // ── Go ──────────────────────────────────────────────────────────────
-  if (await fileExists(ctx, `${cwd}/go.mod`)) return 'go';
+  if (await fileExists(ctx, `${cwd}/go.mod`)) return { framework: 'go' };
 
   // ── Rust ────────────────────────────────────────────────────────────
-  if (await fileExists(ctx, `${cwd}/Cargo.toml`)) return 'cargo';
+  if (await fileExists(ctx, `${cwd}/Cargo.toml`)) return { framework: 'cargo' };
 
   // ── .NET — sln OR any csproj at the root ───────────────────────────
-  if (await hasFileMatching(ctx, cwd, '*.sln')) return 'dotnet';
-  if (await hasFileMatching(ctx, cwd, '*.csproj')) return 'dotnet';
+  if (await hasFileMatching(ctx, cwd, '*.sln')) return { framework: 'dotnet' };
+  if (await hasFileMatching(ctx, cwd, '*.csproj')) return { framework: 'dotnet' };
+
+  // ── R: the project's runner script, testthat's convention file, or a
+  // bare tests/testthat folder ───────────────────────────────────────
+  if (await fileExists(ctx, `${cwd}/tests/run_tests.R`)) return { framework: 'rscript', rEntry: 'tests/run_tests.R' };
+  if (await fileExists(ctx, `${cwd}/tests/testthat.R`)) return { framework: 'rscript', rEntry: 'tests/testthat.R' };
+  if (await hasFileMatching(ctx, cwd, 'tests/testthat/*.R')) return { framework: 'rscript', rEntry: 'testthat-dir' };
+
+  // ── Julia ───────────────────────────────────────────────────────────
+  if (await fileExists(ctx, `${cwd}/test/runtests.jl`)) return { framework: 'julia' };
+
+  // ── A Makefile with a `test` target ─────────────────────────────────
+  for (const candidate of ['Makefile', 'makefile', 'GNUmakefile']) {
+    const text = await readText(ctx, `${cwd}/${candidate}`);
+    if (text != null && /^test\s*:(?!=)/m.test(text)) return { framework: 'make' };
+  }
+
+  // ── Python with no config file, but a tests/ or test/ folder of
+  // pytest-style files ─────────────────────────────────────────────────
+  for (const dir of ['tests', 'test']) {
+    for (const glob of [`${dir}/**/test_*.py`, `${dir}/**/*_test.py`]) {
+      if (await hasFileMatching(ctx, cwd, glob)) return { framework: 'pytest' };
+    }
+  }
 
   // ── Generic npm-script fallback ─────────────────────────────────────
-  if (pkg?.scripts?.test) return 'npm-script';
+  if (pkg?.scripts?.test) return { framework: 'npm-script' };
 
   return null;
 }
@@ -100,7 +149,7 @@ export async function detectTestFramework(
  * user-supplied test name / file filter. Each framework's filter flag
  * is different — handled here so the agent doesn't have to know.
  */
-export function buildTestCommand(framework: TestFramework, pattern?: string): { cmd: string; args: string[] } {
+export function buildTestCommand(framework: TestFramework, pattern?: string, rEntry?: RTestEntry): { cmd: string; args: string[] } {
   switch (framework) {
     case 'vitest':
       // `vitest run` is non-watch; --reporter=default produces the
@@ -121,6 +170,20 @@ export function buildTestCommand(framework: TestFramework, pattern?: string): { 
       return { cmd: 'cargo', args: ['test', ...(pattern ? [pattern] : [])] };
     case 'dotnet':
       return { cmd: 'dotnet', args: ['test', '--nologo', '--verbosity', 'quiet', ...(pattern ? ['--filter', pattern] : [])] };
+    case 'rscript':
+      // A runner script decides its own filtering, so the pattern only
+      // reaches testthat when Bandit calls test_dir itself.
+      if (rEntry === 'tests/run_tests.R' || rEntry === 'tests/testthat.R') return { cmd: 'Rscript', args: [rEntry] };
+      return {
+        cmd: 'Rscript',
+        args: ['-e', pattern ? `testthat::test_dir('tests/testthat', filter = '${pattern.replace(/['\\]/g, '')}')` : "testthat::test_dir('tests/testthat')"]
+      };
+    case 'julia':
+      // Pkg's runtests.jl has no standard filter; the pattern is ignored.
+      return { cmd: 'julia', args: ['--project=.', 'test/runtests.jl'] };
+    case 'make':
+      // Whatever the Makefile's `test` target runs; no standard filter.
+      return { cmd: 'make', args: ['test'] };
     case 'npm-script':
       // Generic fallback: respect the project's own `test` script.
       // Pattern isn't standardized for `npm test`, so we ignore it
@@ -224,6 +287,50 @@ export function parseTestOutput(framework: TestFramework, stdout: string, stderr
     result.failureNames = fails.slice(0, MAX_FAILURE_SNIPPETS).map((m2) => m2[1].trim());
   }
 
+  // R testthat: `[ FAIL 1 | WARN 0 | SKIP 2 | PASS 12 ]`, failures as
+  // `── Failure (test-x.R:12): name ───` / `── Error (test-x.R:3): name ───`.
+  if (framework === 'rscript') {
+    const all = [...combined.matchAll(/\[\s*FAIL\s+(\d+)\s*\|\s*WARN\s+\d+\s*\|\s*SKIP\s+(\d+)\s*\|\s*PASS\s+(\d+)\s*\]/g)];
+    const m = all[all.length - 1];
+    if (m) {
+      result.failed = parseInt(m[1], 10);
+      result.skipped = parseInt(m[2], 10);
+      result.passed = parseInt(m[3], 10);
+    }
+    const fails = [...combined.matchAll(/──\s+(?:Failure|Error)\s+\(([^)]*)\):\s*(.+?)\s*─*\s*$/gm)];
+    result.failureNames = fails.slice(0, MAX_FAILURE_SNIPPETS).map((m2) => `${m2[1].trim()}: ${m2[2].trim()}`);
+  }
+
+  // Julia: a `Test Summary: | Pass  Fail  Error  Total` header (columns
+  // appear only when non-zero) over a row of counts; `Test Failed at
+  // file:line` / `Error During Test at file:line` per failure.
+  if (framework === 'julia') {
+    const lines = combined.split(/\r?\n/);
+    const headerAt = lines.findIndex((l) => /^\s*Test Summary:\s*\|/.test(l));
+    if (headerAt >= 0 && lines[headerAt + 1]) {
+      const columns = lines[headerAt].split('|')[1].trim().split(/\s+/);
+      const counts = (lines[headerAt + 1].split('|')[1] ?? '').trim().split(/\s+/);
+      const value = (name: string): number | undefined => {
+        const i = columns.indexOf(name);
+        const n = i >= 0 ? parseInt(counts[i] ?? '', 10) : NaN;
+        return Number.isNaN(n) ? undefined : n;
+      };
+      const pass = value('Pass');
+      const fail = value('Fail');
+      const error = value('Error');
+      const broken = value('Broken');
+      if (pass != null || fail != null || error != null) {
+        result.passed = pass ?? 0;
+        result.failed = (fail ?? 0) + (error ?? 0);
+        result.skipped = broken ?? 0;
+      }
+    }
+    const fails = [...combined.matchAll(/(?:Test Failed|Error During Test) at\s+(\S+)/g)];
+    result.failureNames = fails.slice(0, MAX_FAILURE_SNIPPETS).map((m2) => m2[1].trim());
+  }
+
+  // make: the target runs whatever it runs — no parser.
+
   // npm-script: no standard parser — we don't know which framework the
   // user's `test` script wraps. Leave the summary blank; the agent reads
   // the raw output. (If the project wires a real framework, the
@@ -239,30 +346,33 @@ export function buildTestRunTool(): AgentTool {
   return {
     name: 'test_run',
     description:
-      'Run the project\'s test suite and report a parsed summary. Auto-detects the framework (vitest, jest, pytest, go test, cargo test, dotnet test, or the package.json `test` script). Use this after editing code to verify nothing broke — the result tells you exactly how many tests passed/failed and which failed by name, so you can react without re-reading thousands of lines of test output. Pass `pattern` to scope to specific tests when iterating on a fix. Pass `cwd` for monorepos where the framework lives in a subdirectory (e.g. `packages/agent-core`).',
+      'Run the project\'s test suite and report a parsed summary. Auto-detects the framework (vitest, jest, pytest, go test, cargo test, dotnet test, R testthat via Rscript, Julia test/runtests.jl, a Makefile `test` target, or the package.json `test` script). Use this after editing code to verify nothing broke — the result tells you exactly how many tests passed/failed and which failed by name, so you can react without re-reading thousands of lines of test output. Pass `pattern` to scope to specific tests when iterating on a fix. Pass `cwd` for monorepos where the framework lives in a subdirectory (e.g. `packages/agent-core`).',
     parameters: [
-      { name: 'pattern', description: 'Optional test name / file filter. Each framework maps it to its native flag (vitest/cargo/jest/dotnet: positional; pytest: -k; go: -run regex). Skipped for npm-script.', required: false },
+      { name: 'pattern', description: 'Optional test name / file filter. Each framework maps it to its native flag (vitest/cargo/jest/dotnet: positional; pytest: -k; go: -run regex; rscript: testthat filter when Bandit runs tests/testthat directly). Skipped for julia, make and npm-script.', required: false },
       { name: 'cwd', description: 'Optional subdirectory of the workspace to run in. Defaults to the workspace root. Useful in monorepos to scope to one package.', required: false },
-      { name: 'framework', description: 'Optional override when auto-detection picks the wrong one (e.g. monorepos with both jest and vitest). Must be one of: vitest, jest, pytest, go, cargo, dotnet, npm-script.', required: false }
+      { name: 'framework', description: `Optional override when auto-detection picks the wrong one (e.g. monorepos with both jest and vitest). Must be one of: ${FRAMEWORK_NAMES}.`, required: false }
     ],
     async execute(params: Record<string, string>, ctx: ToolExecutionContext): Promise<ToolResult> {
       const cwd = params.cwd?.trim()
         ? resolveCwd(ctx.workspaceRoot, params.cwd.trim())
         : ctx.workspaceRoot;
 
-      const forced = params.framework?.trim() as TestFramework | undefined;
-      const framework = forced ?? (await detectTestFramework(ctx, cwd));
+      const forced = (params.framework?.trim() || undefined) as TestFramework | undefined;
+      const detected = !forced || forced === 'rscript' ? await detectTestTarget(ctx, cwd) : null;
+      const framework = forced ?? detected?.framework;
       if (!framework) {
         return {
           output:
             `Could not detect a test framework in ${displayCwd(cwd, ctx.workspaceRoot)}. ` +
-            `No vitest/jest/pytest/Cargo.toml/go.mod/*.csproj/sln found, and no \`test\` script in package.json. ` +
-            `If a framework is present, pass it via the \`framework\` parameter (one of: vitest, jest, pytest, go, cargo, dotnet, npm-script).`,
+            `No vitest/jest/pytest config, Cargo.toml, go.mod, *.csproj/sln, R tests (tests/run_tests.R, tests/testthat), ` +
+            `Julia test/runtests.jl, Makefile \`test\` target or tests/test_*.py found, and no \`test\` script in package.json. ` +
+            `If a framework is present, pass it via the \`framework\` parameter (one of: ${FRAMEWORK_NAMES}).`,
           isError: true
         };
       }
 
-      const { cmd, args } = buildTestCommand(framework, params.pattern?.trim() || undefined);
+      const rEntry = detected?.framework === 'rscript' ? detected.rEntry : undefined;
+      const { cmd, args } = buildTestCommand(framework, params.pattern?.trim() || undefined, rEntry);
       const run = await ctx.runCommand(cmd, args, cwd);
       const stdout = truncate(run.stdout, MAX_OUTPUT_BYTES);
       const stderr = truncate(run.stderr, MAX_OUTPUT_BYTES);
@@ -313,6 +423,14 @@ async function fileExists(ctx: ToolExecutionContext, absPath: string): Promise<b
     return true;
   } catch {
     return false;
+  }
+}
+
+async function readText(ctx: ToolExecutionContext, absPath: string): Promise<string | null> {
+  try {
+    return await ctx.readFile(absPath);
+  } catch {
+    return null;
   }
 }
 

@@ -236,6 +236,111 @@ describe('partial-completion detector (tool_loop:partial_completion_nudge)', () 
   });
 });
 
+describe('partial-completion detector — 2026-11-29 overnight false positives', () => {
+  it('does NOT fire when the answer names files it says it never edited', async () => {
+    const registry = new ToolRegistry();
+    registry.register(buildWriteFileTool({ writes: 0 }));
+    const final =
+      'Only `tasks.json` was edited this turn: I added the vm-e2e task to it. ' +
+      'The other files — `vm-e2e.mjs` (renamed from `run-e2e.mjs`), `site.mjs` and `fakeollama.mjs` — ' +
+      'were descriptions of files already staged on the hypervisor from the earlier session. I never edited them.';
+    const { chat, recorder } = buildMockChat((turn) => turn === 1
+      ? '<tool_call>{"name":"write_file","params":{"path":"tasks.json","content":"{}"}}</tool_call>'
+      : final);
+    const { events, emit } = buildEmitRecorder();
+    const result = await new ToolUseLoop(registry, testCtx, { emitEvent: emit, maxIterations: 4 }).run('add a vm-e2e task', chat);
+    expect(events.some((e) => e.type === 'tool_loop:partial_completion_nudge')).toBe(false);
+    expect(result.finalResponse).toBe(final);
+    expect(recorder.callCount).toBe(2);
+  });
+
+  it('does NOT count scripts the model ran as edits', async () => {
+    const registry = new ToolRegistry();
+    registry.register(buildWriteFileTool({ writes: 0 }));
+    const final =
+      'Fixed the heartbeat interval in `heartbeat.rs`. `machine_id.rs` and `policy_service.rs` are unchanged. ' +
+      'I ran `wx.sh` to build in the Windows VM and used `guest-ps.py` to start the agent; both passed.';
+    const { chat } = buildMockChat((turn) => turn === 1
+      ? '<tool_call>{"name":"write_file","params":{"path":"src/heartbeat.rs","content":"x"}}</tool_call>'
+      : final);
+    const { events, emit } = buildEmitRecorder();
+    await new ToolUseLoop(registry, testCtx, { emitEvent: emit, maxIterations: 4 }).run('fix the heartbeat interval', chat);
+    expect(events.some((e) => e.type === 'tool_loop:partial_completion_nudge')).toBe(false);
+  });
+});
+
+describe('rename-leftovers check (tool_loop:rename_leftovers_nudge, bench ag-holdout-07)', () => {
+  function ctxWith(searchOutput: string | (() => Promise<string>)) {
+    const searches: string[] = [];
+    return {
+      searches,
+      ctx: {
+        ...testCtx,
+        async searchCode(pattern: string) {
+          searches.push(pattern);
+          return typeof searchOutput === 'string' ? searchOutput : searchOutput();
+        }
+      }
+    };
+  }
+
+  it('fires once when the old name still appears in code after the model says done', async () => {
+    const registry = new ToolRegistry();
+    registry.register(buildWriteFileTool({ writes: 0 }));
+    const { ctx, searches } = ctxWith(
+      '/tmp/test/src/b.ts:12:  const u = getUser(id);\n/tmp/test/CHANGELOG.md:3: renamed getUser'
+    );
+    const { chat, recorder } = buildMockChat((turn) => turn === 1
+      ? '<tool_call>{"name":"write_file","params":{"path":"src/user.ts","content":"export function fetchUser() {}"}}</tool_call>'
+      : 'Renamed getUser to fetchUser.');
+    const { events, emit } = buildEmitRecorder();
+    await new ToolUseLoop(registry, ctx, { emitEvent: emit, maxIterations: 5 }).run('Rename the function `getUser` to `fetchUser` across the repo.', chat);
+    const fires = events.filter((e) => e.type === 'tool_loop:rename_leftovers_nudge');
+    expect(fires.length).toBe(1);
+    expect((fires[0].payload as { hits: string[] }).hits).toEqual(['src/b.ts:12']);
+    expect(searches).toEqual(['\\bgetUser\\b']);
+    const nudge = recorder.calls[2].messages.map((m) => m.content).join('\n');
+    expect(nudge).toContain('The rename `getUser` → `fetchUser` is not finished: `getUser` still appears in src/b.ts:12.');
+  });
+
+  it('does not fire when only ignored files mention the old name', async () => {
+    const registry = new ToolRegistry();
+    registry.register(buildWriteFileTool({ writes: 0 }));
+    const { ctx } = ctxWith('/tmp/test/CHANGELOG.md:3: renamed getUser\n/tmp/test/docs/api.md:1:getUser');
+    const { chat, recorder } = buildMockChat((turn) => turn === 1
+      ? '<tool_call>{"name":"write_file","params":{"path":"src/user.ts","content":"x"}}</tool_call>'
+      : 'Renamed getUser to fetchUser.');
+    const { events, emit } = buildEmitRecorder();
+    await new ToolUseLoop(registry, ctx, { emitEvent: emit, maxIterations: 5 }).run('rename getUser to fetchUser', chat);
+    expect(events.some((e) => e.type === 'tool_loop:rename_leftovers_nudge')).toBe(false);
+    expect(recorder.callCount).toBe(2);
+  });
+
+  it('skips silently when searchCode throws', async () => {
+    const registry = new ToolRegistry();
+    registry.register(buildWriteFileTool({ writes: 0 }));
+    const { ctx } = ctxWith(() => Promise.reject(new Error('not implemented')));
+    const { chat, recorder } = buildMockChat((turn) => turn === 1
+      ? '<tool_call>{"name":"write_file","params":{"path":"src/user.ts","content":"x"}}</tool_call>'
+      : 'Renamed getUser to fetchUser.');
+    const { events, emit } = buildEmitRecorder();
+    await new ToolUseLoop(registry, ctx, { emitEvent: emit, maxIterations: 5 }).run('rename getUser to fetchUser', chat);
+    expect(events.some((e) => e.type === 'tool_loop:rename_leftovers_nudge')).toBe(false);
+    expect(recorder.callCount).toBe(2);
+  });
+
+  it('does not search when the goal is not a rename', async () => {
+    const registry = new ToolRegistry();
+    registry.register(buildWriteFileTool({ writes: 0 }));
+    const { ctx, searches } = ctxWith('src/b.ts:1:getUser');
+    const { chat } = buildMockChat((turn) => turn === 1
+      ? '<tool_call>{"name":"write_file","params":{"path":"src/user.ts","content":"x"}}</tool_call>'
+      : 'Updated `src/user.ts`.');
+    await new ToolUseLoop(registry, ctx, { maxIterations: 5 }).run('add a fetchUser helper', chat);
+    expect(searches).toEqual([]);
+  });
+});
+
 describe('announce-then-stall detector (tool_loop:announce_intent_nudge)', () => {
   it('fires on a short "Let me X" response with no tool call', async () => {
     const registry = new ToolRegistry();

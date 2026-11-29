@@ -27,7 +27,9 @@ import { streamAndAggregate } from './loop/llmStream';
 import { applyCompactionIfNeeded } from './loop/compactionTrigger';
 import { executeParallelBatch } from './loop/parallelExecute';
 import { applyGoalAnchorIfNeeded } from './loop/goalAnchor';
-import { tryAnnounceIntentNudge, tryAskUserNudge } from './loop/finalAnswerNudges';
+import { tryAnnounceIntentNudge, tryAskUserNudge, looksLikeBackgroundHandoff } from './loop/finalAnswerNudges';
+import { claimedEditedFiles } from './loop/editClaims';
+import { parseRenameGoal, renameLeftoverHits, escapeRegExp } from './loop/renameLeftovers';
 import { detectFalseToolAbsence, buildToolAvailabilityNudge } from './toolAvailabilityDetector';
 import { isAuthRecoveryGuidance } from '../mcp/authFailure';
 import { answerAcknowledgesToolError } from './loop/toolErrorAcknowledged';
@@ -229,6 +231,28 @@ export interface ToolUseLoopOptions {
    * that the parent can't use.
    */
   isSubagent?: boolean;
+  /**
+   * Host answers true when `response` (the final answer, tool-call markup
+   * stripped) is a legitimate hand-off to background work the host is
+   * tracking — a monitor, a background command, a background subagent.
+   * The announce-intent nudge and the terminal "[Bandit announced this
+   * action …]" banner are skipped then. Without this hook the loop falls
+   * back to `looksLikeBackgroundHandoff` on the closing sentences.
+   *
+   * Why: Mark's overnight CLI session (2026-11-28/29) got the banner five
+   * times on correct answers that had just started `run_background_command`
+   * and ended "I'll report the result when it finishes."
+   */
+  isAwaitingBackgroundWork?: (response: string) => boolean;
+  /**
+   * True when nobody is expected at the terminal (the host's auto /
+   * dangerous permission mode). The ask-user nudge then tells the model to
+   * choose the recommended option and keep working instead of turning a
+   * prose question into a blocking `ask_user` card nobody will answer
+   * (2026-11-29 overnight session: "Which workstream should I continue
+   * next?" at the start of an unattended run).
+   */
+  autonomous?: () => boolean;
 }
 
 // These primitives were moved to a leaf module (imported above) to break an
@@ -723,6 +747,11 @@ export class ToolUseLoop {
     // loop similarity (first stall after real work).
     let announceIntentNudged = false;
     let askUserNudged = false;
+    // One-shot guard for the rename-leftovers check (bench ag-holdout-07):
+    // the goal asked to rename OLD → NEW, edits landed, the model said done,
+    // and a search still finds OLD. Parsed once — the goal is fixed per turn.
+    let renameLeftoversNudged = false;
+    const renameGoal = parseRenameGoal(originalGoal);
     // One-shot guard for the fired-and-forgotten background-task detector.
     // The model spawns multiple `task(run_in_background="true")` calls in
     // one iteration and then either polls `check_task` immediately
@@ -1459,14 +1488,23 @@ export class ToolUseLoop {
         statusLine.length < 240 &&
         !statusLine.includes('\n') &&
         !/[.!?]\s+\S/.test(statusLine);
+      // A short hand-off to background work the host is tracking ("I'll
+      // report the result when it finishes") is a legitimate end of turn,
+      // not a stall: the 2026-11-29 overnight session re-prompted and then
+      // stamped such answers with the "announced this action" note. The host
+      // hook decides when present; the wording check stands in without one.
+      const backgroundHandoff =
+        effectiveOptions.isAwaitingBackgroundWork
+          ? effectiveOptions.isAwaitingBackgroundWork(stripped) === true
+          : looksLikeBackgroundHandoff(stripped);
       const narratedButNoAction =
-        statusLineNoAction || (
+        !backgroundHandoff && (statusLineNoAction || (
           !hasToolCalls(response) &&
           !hasCodeFence &&
           stripped.length > 0 &&
           stripped.length < 240 &&
           NARRATE_INTENT_RE.test(tail) &&
-          NARRATE_VERB_RE.test(tail));
+          NARRATE_VERB_RE.test(tail)));
       // Performative narrated call: "I call read_file with path=README.md".
       // The generic gate above caps stripped.length at 240 to avoid false
       // positives on real answers that merely contain narrate verbs — but
@@ -1856,21 +1894,13 @@ export class ToolUseLoop {
         // from the response. If the count exceeds the actual successful
         // edit count, the model is overclaiming. One nudge per turn.
         if (!hitLimit && !falseCompletionNudged && editToolsInvoked > 0) {
-          // URLs identify publications/references, not extra filesystem edits.
-          // Strip them before counting so ".com" cannot be parsed as ".c",
-          // nor an artifact's encoded path counted as another edited file.
-          const fileClaims = finalResponse.replace(/https?:\/\/[^\s<>"'`]+/gi, '');
-          const filePathRe = /[`"']?([\w./\\-]+\.(?:cs|ts|tsx|js|jsx|mjs|cjs|py|rb|go|rs|java|kt|swift|cpp|cc|c|h|hpp|md|json|ya?ml|html|css|scss|sql|toml|sh|bash))(?![\w.])[`"']?/gi;
-          const fileSet = new Set<string>();
-          let m: RegExpExecArray | null;
-          while ((m = filePathRe.exec(fileClaims)) !== null) {
-            // Normalize so `S3Api/Controllers/Foo.cs` and `Foo.cs` count
-            // separately only when they really are different files. Last
-            // segment is the cheapest disambiguator.
-            const segments = m[1].split(/[/\\]/);
-            const leaf = segments[segments.length - 1].toLowerCase();
-            fileSet.add(leaf);
-          }
+          // Only files the answer CLAIMS to have edited count — an edit verb
+          // next to the file, no disclaimer, outside code fences, URLs
+          // stripped. Counting every file-like token misfired three times in
+          // Mark's overnight session (2026-11-28/29): scripts the model RAN
+          // (wx.sh, guest-ps.py) and files the answer said it "never edited"
+          // were reported as missing edits. Rules in loop/editClaims.ts.
+          const fileSet = claimedEditedFiles(finalResponse);
           if (fileSet.size > editToolsInvoked) {
             falseCompletionNudged = true;
             emit('tool_loop:partial_completion_nudge', {
@@ -1885,6 +1915,47 @@ export class ToolUseLoop {
                 AUTOMATED_NUDGE_PREFIX + `Your response describes edits to ${fileSet.size} files (${[...fileSet].slice(0, 8).join(', ')}${fileSet.size > 8 ? ', …' : ''}), but only ${editToolsInvoked} successful edit${editToolsInvoked === 1 ? '' : 's'} actually fired this turn. ` +
                 `The remaining ${fileSet.size - editToolsInvoked} file(s) were NOT modified — nothing landed on disk for them. ` +
                 'Either (a) emit the missing `apply_edit` / `replace_range` / `write_file` tool calls now to actually do the work, OR (b) revise your response to honestly describe ONLY the edits that successfully applied. Do not summarize work that did not happen.'
+            });
+            continue;
+          }
+        }
+
+        // Rename-leftovers check (bench ag-holdout-07, false completion on a
+        // cross-file rename): the goal asked to rename OLD → NEW, at least
+        // one edit landed, and the model is wrapping up. One search for OLD
+        // is the cheap ground truth the claim detectors above lack — the
+        // answer only names files that really were edited. Changelogs,
+        // READMEs, docs markdown, lock files and .git are ignored. Any
+        // failure to search (not implemented, throws) skips silently.
+        if (
+          !hitLimit &&
+          !renameLeftoversNudged &&
+          !falseCompletionNudged &&
+          editToolsInvoked > 0 &&
+          renameGoal
+        ) {
+          renameLeftoversNudged = true;
+          let hits: string[] = [];
+          try {
+            const out = await this.ctx.searchCode(`\\b${escapeRegExp(renameGoal.oldName)}\\b`, this.ctx.workspaceRoot);
+            hits = renameLeftoverHits(typeof out === 'string' ? out : '', renameGoal.oldName, this.ctx.workspaceRoot);
+          } catch {
+            hits = [];
+          }
+          if (hits.length > 0) {
+            const { oldName, newName } = renameGoal;
+            emit('tool_loop:rename_leftovers_nudge', {
+              iteration: iterations,
+              oldName,
+              newName,
+              hits: hits.slice(0, 6),
+              hitCount: hits.length
+            });
+            messages.push({
+              role: 'user',
+              content:
+                AUTOMATED_NUDGE_PREFIX + `The rename \`${oldName}\` → \`${newName}\` is not finished: \`${oldName}\` still appears in ${hits.slice(0, 6).join(', ')}${hits.length > 6 ? ', …' : ''}. ` +
+                'Update those occurrences too (or say explicitly why they must keep the old name), then verify with search_code.'
             });
             continue;
           }
@@ -1998,7 +2069,29 @@ export class ToolUseLoop {
         // Detector bodies + the regex why-traces live in
         // loop/finalAnswerNudges.ts. The orchestrator owns the
         // once-per-turn flags and the false-completion-nudge precedence.
-        if (!hitLimit && !announceIntentNudged && !falseCompletionNudged) {
+        // Background hand-off: the host's `isAwaitingBackgroundWork` decides
+        // when supplied; otherwise the closing-sentence fallback does. A
+        // correct "I'll report the result when it finishes" after starting a
+        // background job got both the announce nudge and the terminal banner
+        // in Mark's overnight session (2026-11-28/29). Computed lazily: the
+        // hook may be non-trivial and most turns never reach this point.
+        let awaitingBackgroundCache: boolean | undefined;
+        const awaitingBackgroundWork = (): boolean => {
+          if (awaitingBackgroundCache === undefined) {
+            const hook = effectiveOptions.isAwaitingBackgroundWork;
+            if (hook) {
+              try {
+                awaitingBackgroundCache = hook(finalResponse) === true;
+              } catch {
+                awaitingBackgroundCache = false;
+              }
+            } else {
+              awaitingBackgroundCache = looksLikeBackgroundHandoff(finalResponse);
+            }
+          }
+          return awaitingBackgroundCache;
+        };
+        if (!hitLimit && !announceIntentNudged && !falseCompletionNudged && !awaitingBackgroundWork()) {
           const r = tryAnnounceIntentNudge({ finalResponse, iteration: iterations, emit });
           if (r.fired) {
             announceIntentNudged = true;
@@ -2011,7 +2104,8 @@ export class ToolUseLoop {
             finalResponse,
             iteration: iterations,
             emit,
-            askUserAvailable: this.registry.get('ask_user') !== undefined
+            askUserAvailable: this.registry.get('ask_user') !== undefined,
+            autonomous: effectiveOptions.autonomous?.() === true
           });
           if (r.fired) {
             askUserNudged = true;
@@ -2181,7 +2275,7 @@ export class ToolUseLoop {
           // Period path needs both intent + action verb. Colon path keeps the
           // original looser gate (colon alone is rare enough).
           const verbGateMet = endsWithColon ? true : NARRATE_VERB_RE.test(terminalTail);
-          if (intentHit && verbGateMet) {
+          if (intentHit && verbGateMet && !awaitingBackgroundWork()) {
             const annotated =
               `${finalResponse}\n\n` +
               `[Bandit announced this action but did not emit the tool call — the turn ended without the planned change. ` +

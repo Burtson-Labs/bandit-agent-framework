@@ -113,6 +113,21 @@ export interface ToolExecutionContext {
     cwd?: string
   ): Promise<{ stdout: string; stderr: string; exitCode: number }>;
   /**
+   * The host vouches for a program that is not one of run_command's built-in
+   * programs (see `isBuiltinCommand`): the user approved this call on a
+   * permission card, a `run_command:<program>*` rule allows it, or the
+   * command runs inside a container the host considers the boundary. Called
+   * with the bare program name and the argv run_command is about to use;
+   * `true` admits the program for this call. Never consulted for a forbidden
+   * program (shell interpreters, sudo, rm): `forbiddenCommandReason` refuses
+   * those before any approval. Hosts without it keep the built-in list only.
+   *
+   * Why: until 2026-11-29 the CLI's permission card could approve `ssh …` and
+   * agent-core still refused it as "not in the run_command allow-list", so an
+   * approval, a session grant and a settings rule all changed nothing.
+   */
+  commandAllowed?(baseCmd: string, argv: string[]): boolean;
+  /**
    * Spawn a process and capture its output for `durationMs`, then send
    * SIGTERM if it's still running. Used by the `watch_command` tool so
    * the agent can run a long-lived process (dev server, --watch test

@@ -41,6 +41,7 @@
  * args) — the detectors only check the SHAPE of the response.
  */
 import type { ToolLoopMessage } from '../tool-types';
+import { AUTOMATED_NUDGE_PREFIX } from '../tool-use-parser';
 
 export type NudgeEmit = (type: string, payload?: unknown) => void;
 
@@ -52,6 +53,10 @@ export interface AnnounceIntentNudgeArgs {
   iteration: number;
   /** Event sink for `tool_loop:announce_intent_nudge`. */
   emit: NudgeEmit;
+  /** True when the response is a legitimate hand-off to background work
+   * (host `isAwaitingBackgroundWork`, or `looksLikeBackgroundHandoff` when
+   * the host has no hook). The announce-intent nudge never fires then. */
+  awaitingBackgroundWork?: boolean;
 }
 
 export interface NudgeResult {
@@ -102,9 +107,38 @@ const ANNOUNCE_INTENT_NUDGE_BODY =
   'Take the action now: emit the `read_file`, `search_code`, `list_files`, `run_command`, or other tool call you just described. ' +
   'If you have nothing more to investigate, write a complete final answer instead — do not announce future work without doing it.';
 
+// Hand-off-to-background-work shapes. Mark's overnight CLI session
+// (2026-11-28/29, bv3c) appended the "[Bandit announced this action …]"
+// banner five times to GOOD answers that had just started a background job
+// (run_background_command) and were correctly yielding: "I'll wait for the
+// background task to wake the session on completion rather than poll
+// repeatedly. I'll report the result when it finishes." / "`cargo check`
+// re-running (`bgmx1eqqel8`) … I'll report the result when it finishes."
+// Hosts that track background work answer via `isAwaitingBackgroundWork`;
+// this is the fallback when no hook is supplied. Only the last two
+// sentences are inspected — the hand-off is how such an answer ends.
+const BACKGROUND_HANDOFF_RES: RegExp[] = [
+  /\b(?:background|monitor|job|task)\b[^.!?]*\b(?:wake|finish|complet|report|notify|return)/i,
+  /\bI(?:'|’)?(?:ll| will) report (?:the result|back|when|once|as soon as)/i,
+  /\bwaiting for (?:the )?(?:background|job|task|monitor|build|run)/i,
+  /\bbg[a-z0-9]{8,}\b/
+];
+
+export function looksLikeBackgroundHandoff(text: string): boolean {
+  if (!text) {return false;}
+  const visible = stripReasoningFences(text);
+  if (!visible) {return false;}
+  const sentences = visible.match(/[^.!?]+(?:[.!?]+|$)/g) ?? [visible];
+  const tail = sentences.slice(-2).join(' ');
+  return BACKGROUND_HANDOFF_RES.some((re) => re.test(tail));
+}
+
 export function tryAnnounceIntentNudge(args: AnnounceIntentNudgeArgs): NudgeResult {
   const { finalResponse, iteration, emit } = args;
   if (!finalResponse) {return { fired: false };}
+  // "I'll report the result when it finishes" after starting a background
+  // job is a correct yield, not a stall (2026-11-29 overnight session).
+  if (args.awaitingBackgroundWork) {return { fired: false };}
 
   const visible = stripReasoningFences(finalResponse);
   // Cap visible length so legitimate wrap-ups (a model writing a
@@ -133,6 +167,10 @@ export interface AskUserNudgeArgs extends AnnounceIntentNudgeArgs {
    * and never fires. The orchestrator can pre-gate, but the detector
    * accepts the flag so the boundary stays narrow. */
   askUserAvailable: boolean;
+  /** True when nobody is expected at the terminal (host auto / dangerous
+   * permission mode). The nudge then tells the model to pick the
+   * recommended option and keep working instead of calling ask_user. */
+  autonomous?: boolean;
 }
 
 const DECISION_RE =
@@ -143,8 +181,17 @@ const ASK_USER_NUDGE_BODY =
   'Call the `ask_user` tool now: pose the question with 2–4 concrete options (put the recommended one first and append " (Recommended)"). ' +
   'Do not ask for a decision in plain prose when ask_user is available.';
 
+// Auto-mode variant. Mark's overnight CLI session (2026-11-28/29, bv3c):
+// the model asked "Which workstream should I continue next?" at the start
+// of an unattended auto-mode run, the ask_user nudge turned it into a
+// blocking card, and nobody was there to answer. In auto mode the right
+// move is to take the recommended option and keep going.
+const ASK_USER_AUTONOMOUS_NUDGE_BODY =
+  AUTOMATED_NUDGE_PREFIX +
+  'AUTO MODE: the user is not at the terminal and will not pick an option. Do not stop to ask which workstream, approach or option to take — choose the recommended one yourself, say which in one line, and continue the work now by emitting the tool calls. Call `ask_user` only when the user\'s own authorization is genuinely required (destructive, irreversible, or outside what they asked for).';
+
 export function tryAskUserNudge(args: AskUserNudgeArgs): NudgeResult {
-  const { finalResponse, iteration, emit, askUserAvailable } = args;
+  const { finalResponse, iteration, emit, askUserAvailable, autonomous } = args;
   if (!askUserAvailable || !finalResponse) {return { fired: false };}
 
   const visibleQ = stripReasoningFences(finalResponse);
@@ -156,10 +203,11 @@ export function tryAskUserNudge(args: AskUserNudgeArgs): NudgeResult {
 
   emit('tool_loop:ask_user_nudge', {
     iteration,
-    responsePreview: visibleQ.slice(-240)
+    responsePreview: visibleQ.slice(-240),
+    ...(autonomous ? { autonomous: true } : {})
   });
   return {
     fired: true,
-    message: { role: 'user', content: ASK_USER_NUDGE_BODY }
+    message: { role: 'user', content: autonomous ? ASK_USER_AUTONOMOUS_NUDGE_BODY : ASK_USER_NUDGE_BODY }
   };
 }
