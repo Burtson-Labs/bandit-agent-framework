@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.107
+
+- **Skill hints.** `fetchSkillHint(provider, message, { timeoutMs = 1500 })` returns a one-line nudge when a saved skill strongly fits the user's message (gateway `POST /skills/tools/hint`; for `~/.bandit/skills`, a local match scoring at least `LOCAL_HINT_MIN_SCORE`), else null. Messages under 12 characters are skipped; failures and slow answers return null. Hosts append the hint to the latest user message sent to the model, not the system prompt and not the visible transcript. The gateway bench (2026-11-29) found the model reused skills on tool tasks but never searched before a writing task; the hint covers that.
+- `LEARNED_SKILLS_GUIDANCE`: the learned-skills system guidance now says to search before multi-step work and before writing something with a set format (reports, write-ups, release notes, summaries), and to follow a fitting skill's steps and gotchas exactly.
+- `GatewaySkillsClient.status({ timeoutMs })` and `toolHint(query, { timeoutMs })` take a per-call timeout.
+
 ## 1.6.106
 
 - **Learned skills** (`src/learned-skills/`, exported from the root). Saved procedures from the user's skill library, offered to the model as three tools: `skills_search`, `skills_use` and `skills_suggest_update`.

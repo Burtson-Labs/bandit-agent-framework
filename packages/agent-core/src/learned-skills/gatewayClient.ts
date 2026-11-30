@@ -27,6 +27,7 @@ import type {
   SkillsApiError,
   SkillsList,
   SkillsStatus,
+  SkillHintResult,
 } from './types';
 
 export interface GatewaySkillsClientOptions {
@@ -63,7 +64,7 @@ export type SkillsAvailability =
   | (Partial<SkillsStatus> & { enabled: false; reason: 'unsupported' | 'disabled' | 'workspace_policy' | 'unauthorized' | 'unreachable'; message: string });
 
 export interface GatewaySkillsClient {
-  status(): Promise<SkillsAvailability>;
+  status(opts?: { timeoutMs?: number }): Promise<SkillsAvailability>;
   list(opts?: { q?: string; includeArchived?: boolean }): Promise<SkillsList>;
   get(id: string): Promise<SkillDetail>;
   getVersion(id: string, version: number): Promise<SkillDto>;
@@ -84,6 +85,8 @@ export interface GatewaySkillsClient {
   toolSearch(query: string, limit?: number): Promise<{ ok: boolean; results: SkillSearchHit[]; note?: string; message?: string }>;
   toolUse(ref: { id?: string; name?: string }): Promise<{ ok: boolean; skill?: SkillForUse; note?: string; message?: string }>;
   toolSuggestUpdate(id: string, note: string): Promise<{ ok: boolean; message?: string }>;
+  /** A one-line nudge for this user message when a saved skill strongly fits, else hint null. */
+  toolHint(query: string, opts?: { timeoutMs?: number }): Promise<SkillHintResult>;
 }
 
 const DEFAULT_TIMEOUT_MS = 20_000;
@@ -97,7 +100,7 @@ export function createGatewaySkillsClient(opts: GatewaySkillsClientOptions): Gat
   const fetchImpl = opts.fetchImpl ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
-  async function send(method: string, path: string, body?: unknown, accept = 'application/json'): Promise<Response> {
+  async function send(method: string, path: string, body?: unknown, accept = 'application/json', callTimeoutMs = timeoutMs): Promise<Response> {
     const attempt = async (): Promise<Response> => {
       let token: string;
       try {
@@ -113,7 +116,7 @@ export function createGatewaySkillsClient(opts: GatewaySkillsClientOptions): Gat
       if (opts.surface) {headers['X-Bandit-Surface'] = opts.surface;}
       if (body !== undefined) {headers['Content-Type'] = 'application/json';}
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined;
-      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
+      const timer = controller ? setTimeout(() => controller.abort(), callTimeoutMs) : undefined;
       try {
         return await fetchImpl(`${base}${path}`, {
           method,
@@ -126,7 +129,7 @@ export function createGatewaySkillsClient(opts: GatewaySkillsClientOptions): Gat
         throw new SkillsApiFailure({
           status: 0,
           code: aborted ? 'timeout' : 'network',
-          message: aborted ? `Bandit Cloud did not answer within ${Math.round(timeoutMs / 1000)} s.` : `Could not reach Bandit Cloud (${err instanceof Error ? err.message : String(err)}).`,
+          message: aborted ? `Bandit Cloud did not answer within ${Math.round(callTimeoutMs / 100) / 10} s.` : `Could not reach Bandit Cloud (${err instanceof Error ? err.message : String(err)}).`,
         });
       } finally {
         if (timer) {clearTimeout(timer);}
@@ -158,8 +161,8 @@ export function createGatewaySkillsClient(opts: GatewaySkillsClientOptions): Gat
     throw new SkillsApiFailure({ status: res.status, code, message, findings });
   }
 
-  async function json<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const res = await send(method, path, body);
+  async function json<T>(method: string, path: string, body?: unknown, callTimeoutMs?: number): Promise<T> {
+    const res = await send(method, path, body, 'application/json', callTimeoutMs ?? timeoutMs);
     if (!res.ok) {return fail(res);}
     const text = await res.text();
     return (text ? JSON.parse(text) : {}) as T;
@@ -174,10 +177,10 @@ export function createGatewaySkillsClient(opts: GatewaySkillsClientOptions): Gat
   const unwrap = (r: { skill?: SkillDto } & Partial<SkillDto>): SkillDto => (r.skill ?? (r as SkillDto));
 
   return {
-    async status() {
+    async status(o = {}) {
       let res: Response;
       try {
-        res = await send('GET', '/status');
+        res = await send('GET', '/status', undefined, 'application/json', o.timeoutMs ?? timeoutMs);
       } catch (err) {
         const f = err as SkillsApiFailure;
         return f.status === 401
@@ -246,5 +249,6 @@ export function createGatewaySkillsClient(opts: GatewaySkillsClientOptions): Gat
     toolSearch: (query, limit) => json('POST', '/tools/search', { query, ...(limit ? { limit } : {}) }),
     toolUse: (ref) => json('POST', '/tools/use', ref),
     toolSuggestUpdate: (id, note) => json('POST', '/tools/suggest_update', { id, note }),
+    toolHint: (query, o = {}) => json<SkillHintResult>('POST', '/tools/hint', { query }, o.timeoutMs),
   };
 }

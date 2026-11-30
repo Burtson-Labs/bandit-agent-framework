@@ -176,6 +176,14 @@ export interface SkillForUse {
   body?: string;
 }
 
+/** `POST /skills/tools/hint`: a nudge appended to the user's message when a skill strongly fits. */
+export interface SkillHintResult {
+  ok: boolean;
+  hint: string | null;
+  skill?: { id: string; name: string; title?: string; score?: number } | null;
+  message?: string;
+}
+
 /** Normalise the gateway's `{error, message}` into one line. */
 export interface SkillsApiError {
   status: number;

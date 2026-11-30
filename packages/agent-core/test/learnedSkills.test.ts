@@ -12,6 +12,8 @@ import {
   createLocalSkillsProvider,
   createSkillOfferTracker,
   diffLines,
+  fetchSkillHint,
+  LEARNED_SKILLS_GUIDANCE,
   formatSkillDiff,
   parseSkillMd,
   parseYamlLite,
@@ -300,5 +302,46 @@ describe('diff', () => {
       { field: 'title', before: 'same', after: 'same' },
     ]);
     expect(text).toBe('--- steps\n+++ steps\n one\n two\n+three');
+  });
+});
+
+describe('skill hints', () => {
+  const fs = memFs({ '/h/s/release-cli/SKILL.md': serializeSkillMd(draft) });
+
+  it('local: only a strong match, short messages skipped', async () => {
+    const provider = createLocalSkillsProvider({ dirs: ['/h/s'], fs });
+    expect(await fetchSkillHint(provider, 'release the npm package please')).toMatch(/id=local:release-cli/);
+    expect(await fetchSkillHint(provider, 'what is the weather like today')).toBeNull();
+    expect(await fetchSkillHint(provider, 'release')).toBeNull();
+  });
+
+  it('cloud: uses /tools/hint, ignores failures and slow answers', async () => {
+    const ok = createGatewaySkillsClient({
+      apiBase: 'https://gw/api',
+      getToken: async () => 't',
+      fetchImpl: async (url, init) => {
+        expect(String(url)).toBe('https://gw/api/skills/tools/hint');
+        expect(JSON.parse(String(init?.body))).toEqual({ query: 'write the weekly report for ops' });
+        return json(200, { ok: true, hint: 'Saved skill "weekly-report" fits: call skills_use id=s1.', skill: { id: 's1', name: 'weekly-report' } });
+      },
+    });
+    const { createGatewaySkillsProvider } = await import('../src');
+    expect(await fetchSkillHint(createGatewaySkillsProvider(ok), 'write the weekly report for ops')).toContain('weekly-report');
+    const broken = createGatewaySkillsClient({ apiBase: 'https://gw/api', getToken: async () => 't', fetchImpl: async () => new Response('', { status: 404 }) });
+    expect(await fetchSkillHint(createGatewaySkillsProvider(broken), 'write the weekly report for ops')).toBeNull();
+    const slow = createGatewaySkillsClient({
+      apiBase: 'https://gw/api',
+      getToken: async () => 't',
+      fetchImpl: (_u, init) =>
+        new Promise((_r, reject) => init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))),
+    });
+    const started = Date.now();
+    expect(await fetchSkillHint(createGatewaySkillsProvider(slow), 'write the weekly report for ops', { timeoutMs: 50 })).toBeNull();
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it('guidance names both tools and the format case', () => {
+    expect(LEARNED_SKILLS_GUIDANCE).toContain('skills_search');
+    expect(LEARNED_SKILLS_GUIDANCE).toContain('release notes');
   });
 });
