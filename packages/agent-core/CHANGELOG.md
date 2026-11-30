@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.6.106
+
+- **Learned skills** (`src/learned-skills/`, exported from the root). Saved procedures from the user's skill library, offered to the model as three tools: `skills_search`, `skills_use` and `skills_suggest_update`.
+  - `createGatewaySkillsClient({ apiBase, getToken, onUnauthorized?, surface? })` covers the gateway's whole `/api/skills` API (library, versions, restore, share, import/export, distill, refine, proposals, the chat tool endpoints). `status()` never throws: a gateway without the route (404), a network failure, `enabled: false` or a workspace policy come back as `{ enabled: false, reason, message }`.
+  - `resolveLearnedSkillsProvider({ gateway, local })` gives cloud skills only when the gateway reports skills enabled for the account, and read-only `~/.bandit/skills/<name>/SKILL.md` folders (injected fs, so agent-core stays Node-free) whenever one exists; null when neither, and the host registers nothing. `createLearnedSkillsTools(provider)` / `createLearnedSkillsSkill(provider)` build the tools.
+  - Skills are data. `skills_use` wraps the skill in `<skill-reference trust="data">` with a note that it is reference material, the user's request and the host's rules win, and it grants no permissions or approval-mode change; text inside cannot close the block early. All three tools declare `routine` / `readOnly`; `skills_suggest_update` only records a proposal the user approves.
+  - `parseSkillMd` / `serializeSkillMd`: agentskills.io / Hermes / Claude compatible SKILL.md (frontmatter `name`, `description`, `version` "N.0.0", `metadata.bandit`/`metadata.hermes`; Goal, Inputs, Steps, Tools, Gotchas, Verification sections, with Procedure / Pitfalls / When to Use read as synonyms). Small safe YAML reader, never throws.
+  - `createSkillOfferTracker({ offerAfterSteps })`: feed it the tool-loop events; `finish({ succeeded })` emits a `skill_offer` event after a successful run with at least N counted tool steps (skills, todo and ask_user calls do not count; a run where most steps failed does not qualify). Hosts offer "Save as a skill?"; nothing is saved automatically.
+  - `diffLines` / `formatSkillDiff` for proposal diffs.
+
 ## 1.6.105
 
 - run_command refuses in a steadier order: a forbidden program first, then a blocked destructive pattern (so `git clean -fdx && rm -rf /` is "blocked pattern" even though the chain could not run), then a shell operator, then an unadmitted program. `find … -exec cmd {} ;` and `… {} +` are find's own terminators, not shell operators: `shellOperatorRefusal(argv, program)` takes the program for that. The Bandit CLI's patched copy already ran this order.

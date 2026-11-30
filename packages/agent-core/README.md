@@ -64,6 +64,7 @@ The host wires up streaming + auth on the provider; the loop owns iteration, ret
 | `src/tools/compactMessages.ts` | Greedy compaction of stale tool-result messages when the message-token budget bites. |
 | `src/tools/post-edit-checks.ts` | Auto type-check after TS/TSX edits. |
 | `src/security/secretPatterns.ts` | Secret detection + `redactSecretsString` (used everywhere user/tool text is surfaced). |
+| `src/learned-skills/` | Learned skills: `skills_search` / `skills_use` / `skills_suggest_update` tools over the gateway's `/api/skills` (only when it reports skills enabled) and read-only `~/.bandit/skills/<name>/SKILL.md` folders; SKILL.md parse/serialize (agentskills.io / Hermes / Claude compatible); `createSkillOfferTracker` for the host's "Save as a skill?" offer. Skills are data: wrapped as reference material, never executed, never change approval mode. |
 | `src/telemetry/otlpExporter.ts` | Opt-in, SDK-less OTLP exporter (`TelemetryExporter`, `resolveTelemetryConfig`). Host-agnostic (Web Crypto + `fetch`); maps a turn to a trace + token/TTFT/duration metrics. Shared by the CLI and IDE host. |
 
 ## <img src="https://icons.burtson.ai/svg-accent/beaker.svg" width="22" align="absmiddle"> Running tests

@@ -80,3 +80,9 @@ export {
   DURATION_BUCKETS,
   type TelemetryConfig
 } from './telemetry/otlpExporter';
+
+// Learned skills — saved procedures from the user's skill library (gateway
+// /api/skills or ~/.bandit/skills SKILL.md), offered as reference-material
+// tools (skills_search / skills_use / skills_suggest_update). Data only:
+// nothing here executes a skill or changes approval mode. Hosts opt in.
+export * from './learned-skills';
