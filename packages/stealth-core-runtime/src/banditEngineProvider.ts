@@ -13,7 +13,7 @@ import {
   readWithIdleTimeout
 } from './streamIdleTimeout';
 import { RoutingNoticeTracker } from './gatewayRoutingNotice';
-import { MODEL_ROUTING_CAPABILITIES } from './gatewayRoute';
+import { MODEL_ROUTING_CAPABILITIES, type GatewayRouteListener } from './gatewayRoute';
 
 export interface ChatProvider {
   chat(request: AIChatRequest): AsyncIterable<AIChatResponse>;
@@ -25,6 +25,8 @@ export interface ProviderSettings {
   kind: ProviderKind;
   /** Host supports image history and actual-route disclosure; opt-in only. */
   modelRouting?: boolean;
+  /** Route details for this provider's requests, isolated from other sessions. */
+  onRoute?: GatewayRouteListener;
   apiKey?: string;
   apiUrl?: string;
   /** Primary Ollama endpoint — local Mac (localhost:11434) or LAN. Never RunPod. */
@@ -633,7 +635,7 @@ export async function createProvider(settings: ProviderSettings): Promise<ChatPr
   if (settings.kind === 'bandit') {
     const apiUrl = normalizeBanditApiUrl(settings.apiUrl);
     const apiKey = settings.apiKey?.trim();
-    return createDirectBanditProvider(apiUrl, apiKey, settings.fetchImpl, settings.modelRouting);
+    return createDirectBanditProvider(apiUrl, apiKey, settings.fetchImpl, settings.modelRouting, settings.onRoute);
   }
 
   if (settings.kind === 'ollama') {
@@ -784,7 +786,8 @@ function createDirectBanditProvider(
   apiUrl: string,
   apiKey: string | undefined,
   fetchImpl?: typeof fetch,
-  modelRouting = false
+  modelRouting = false,
+  onRoute?: GatewayRouteListener
 ): ChatProvider {
   return {
     chat(request: AIChatRequest): AsyncIterable<AIChatResponse> {
@@ -852,7 +855,7 @@ function createDirectBanditProvider(
 
           // Routing disclosure (gatewayRoutingNotice.ts): announced to the
           // host's listeners before the content it applies to.
-          const notices = new RoutingNoticeTracker(response.headers);
+          const notices = new RoutingNoticeTracker(response.headers, onRoute);
 
           if (payload.stream) {
             yield* streamBanditResponse(response, notices);

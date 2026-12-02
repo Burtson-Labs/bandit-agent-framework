@@ -8,6 +8,19 @@ const route = {
 };
 
 describe('actual response route', () => {
+  it('keeps concurrent provider route callbacks scoped to their own answers', async () => {
+    const run = async (model: string) => {
+      const seen: string[] = [];
+      const provider = await createProvider({
+        kind: 'bandit', apiUrl: 'https://gateway.example',
+        onRoute: (actual) => seen.push(actual.model),
+        fetchImpl: async () => Response.json({ bandit_route: { ...route, model }, choices: [{ message: { content: model } }] })
+      });
+      for await (const _chunk of provider.chat({ model: 'bandit-logic', messages: [{ role: 'user', content: 'hi' }], stream: false })) { /* consume */ }
+      return seen;
+    };
+    expect(await Promise.all([run('model-a'), run('model-b')])).toEqual([['model-a'], ['model-b']]);
+  });
   for (const modelRouting of [undefined, true]) {
     it(`negotiates preview catalogue and chat only for opted-in hosts (${modelRouting ?? 'legacy'})`, async () => {
       const headers: Headers[] = [];
