@@ -205,7 +205,10 @@ function normalizeOllamaImage(candidate: string | undefined): string {
   const bytes = dataUri ? dataUri[1].trim() : value;
   // Validate the encoding, not the image format. Ollama decodes image formats;
   // this boundary must never silently discard an attachment or fetch a URL.
-  const validBase64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}(?:==)?|[A-Za-z0-9+/]{3}=?)?$/.test(bytes);
+  // A repeated four-character group overflows V8's regexp stack for an
+  // ordinary multi-megabyte screenshot. Keep the character scan flat.
+  const validBase64 = /^[A-Za-z0-9+/]*={0,2}$/.test(bytes) &&
+    (bytes.endsWith('=') ? bytes.length % 4 === 0 : bytes.length % 4 !== 1);
   if (!bytes || !validBase64) {
     throw new Error('Direct Ollama requires image bytes encoded as base64 or an image base64 data URI. Reattach the image.');
   }

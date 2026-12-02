@@ -40,6 +40,16 @@ async function provider(kind: ProviderKind, fetchImpl: typeof fetch) {
 afterEach(clearDiscoveredCapabilities);
 
 describe('direct provider image safety', () => {
+  it('validates a multi-megabyte screenshot without regexp stack overflow', () => {
+    const screenshot = 'A'.repeat(8_000_000);
+    expect(normalizeOllamaMessages(request('gemma3:12b', `data:image/png;base64,${screenshot}`))[0].images?.[0]).toBe(screenshot);
+    expect(() => normalizeOllamaMessages(request('gemma3:12b', `${screenshot}!`))).toThrow(/base64/);
+  });
+
+  it.each(['A', 'AAAA=', 'AAAA==', 'AA=', 'A==='])('rejects invalid base64 length or padding: %s', (image) => {
+    expect(() => normalizeOllamaMessages(request('gemma3:12b', image))).toThrow(/base64/);
+  });
+
   it.each(['https://images.example.test/image.png', 'http://images.example.test/image.png', '', 'not-base64!', 'data:image/png;base64,', 'data:text/plain;base64,aGVsbG8=', 'file:///tmp/image.png'])('rejects unsupported direct Ollama image input before sending: %s', async (image) => {
     const fetchImpl = recordingFetch();
     const p = await provider('ollama', fetchImpl);
