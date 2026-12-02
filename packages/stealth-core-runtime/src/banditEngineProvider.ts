@@ -4,7 +4,7 @@ import type {
   AIMessageContent,
   AIMessageContentPart
 } from './types/bandit';
-import { resolveOllamaRuntimeOptions } from './runtime/modelCapabilities';
+import { getModelCapabilities, resolveOllamaRuntimeOptions } from './runtime/modelCapabilities';
 import { resolveToolHistoryMode, toOllamaToolHistory, toPartsToolHistory } from './toolHistory';
 import { ModelOutputLoopError, ModelThinkingBudgetError, OutputLoopDetector, resolveThinkingBudgetChars } from './outputLoopDetector';
 import {
@@ -196,30 +196,41 @@ function dedupeStrings(values: string[]): string[] {
   return deduped;
 }
 
-function normalizeOllamaImage(candidate: string | undefined): string | undefined {
-  const normalized = normalizeImageUrl(candidate);
-  if (!normalized) {
-    return undefined;
+function normalizeOllamaImage(candidate: string | undefined): string {
+  const value = typeof candidate === 'string' ? candidate.trim() : '';
+  if (/^https?:/i.test(value)) {
+    throw new Error('Direct Ollama cannot read remote image URLs. Attach the image bytes or choose a vision-capable hosted route.');
   }
-  if (/^https?:/i.test(normalized)) {
-    return undefined;
+  const dataUri = /^data:image\/[a-z0-9.+-]+;base64,([\s\S]+)$/i.exec(value);
+  const bytes = dataUri ? dataUri[1].trim() : value;
+  // Validate the encoding, not the image format. Ollama decodes image formats;
+  // this boundary must never silently discard an attachment or fetch a URL.
+  const validBase64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}(?:==)?|[A-Za-z0-9+/]{3}=?)?$/.test(bytes);
+  if (!bytes || !validBase64) {
+    throw new Error('Direct Ollama requires image bytes encoded as base64 or an image base64 data URI. Reattach the image.');
   }
-  if (!/^data:/i.test(normalized)) {
-    return normalized;
+  return bytes;
+}
+
+function assertDirectModelAcceptsImages(request: AIChatRequest, model: string): void {
+  const hasImages = (request.images?.length ?? 0) > 0 || request.messages.some((message) =>
+    Array.isArray(message.content) && message.content.some((part) => part?.type === 'image_url'));
+  if (!hasImages) {return;}
+  const capabilities = getModelCapabilities(model);
+  // Unknown/custom endpoints may support vision. Reject only an actual known
+  // profile or discovered capability, not the conservative default profile.
+  if (capabilities !== getModelCapabilities('') && !capabilities.supportsVision) {
+    throw new Error('The selected direct model does not support images. Choose a vision-capable model or a Bandit route with image handoff.');
   }
-  const commaIndex = normalized.indexOf(',');
-  if (commaIndex < 0 || commaIndex === normalized.length - 1) {
-    return undefined;
-  }
-  return normalized.slice(commaIndex + 1).trim();
 }
 
 export function normalizeOllamaMessages(request: AIChatRequest): Array<{ role: string; content: string; images?: string[] }> {
   const normalizedMessages = request.messages.map((message) => {
+    if (Array.isArray(message.content) && message.content.some((part) => part?.type === 'image_url' && !extractImageUrl(part))) {
+      throw new Error('Direct Ollama received an invalid image attachment. Reattach the image.');
+    }
     const { text, imageUrls } = splitMessageContent((message as { content?: AIMessageContent }).content);
-    const images = imageUrls
-      .map((url) => normalizeOllamaImage(url))
-      .filter((image): image is string => Boolean(image));
+    const images = imageUrls.map((url) => normalizeOllamaImage(url));
     if (images.length > 0) {
       return { role: message.role, content: text, images };
     }
@@ -227,8 +238,7 @@ export function normalizeOllamaMessages(request: AIChatRequest): Array<{ role: s
   });
 
   const requestImages = (Array.isArray(request.images) ? request.images : [])
-    .map((image) => normalizeOllamaImage(image))
-    .filter((image): image is string => Boolean(image));
+    .map((image) => normalizeOllamaImage(image));
 
   if (requestImages.length === 0) {
     return normalizedMessages;
@@ -502,6 +512,7 @@ function createDirectOllamaProvider(
     chat(request: AIChatRequest): AsyncIterable<AIChatResponse> {
       const iterator = async function* (): AsyncGenerator<AIChatResponse> {
         const model = request.model || defaultModel;
+        assertDirectModelAcceptsImages(request, model);
         const wantsJson = detectJsonRequest(request);
 
         // Tier-derived defaults for num_ctx + keep_alive. Without these
@@ -685,6 +696,7 @@ function createDirectOpenAICompatibleProvider(
     chat(request: AIChatRequest): AsyncIterable<AIChatResponse> {
       const controller = new AbortController();
       const iterator = async function* (): AsyncGenerator<AIChatResponse> {
+        assertDirectModelAcceptsImages(request, request.model);
         // The caller's signal (Esc, the no-token watchdog, the loop detector)
         // must cancel the HTTP request, as on the Ollama path. Without it an
         // abandoned request kept generating: on a one-GPU llama.cpp or vLLM
