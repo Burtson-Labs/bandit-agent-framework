@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.108
+
+- History compaction preserves images on summarized tool results and calls. If the context budget requires removing an entire image-bearing message, a persistent note says those images are no longer available and should be requested again when needed.
+
 ## 1.6.107
 
 - **Skill hints.** `fetchSkillHint(provider, message, { timeoutMs = 1500 })` returns a one-line nudge when a saved skill strongly fits the user's message (gateway `POST /skills/tools/hint`; for `~/.bandit/skills`, a local match scoring at least `LOCAL_HINT_MIN_SCORE`), else null. Messages under 12 characters are skipped; failures and slow answers return null. Hosts append the hint to the latest user message sent to the model, not the system prompt and not the visible transcript. The gateway bench (2026-11-29) found the model reused skills on tool tasks but never searched before a writing task; the hint covers that.
