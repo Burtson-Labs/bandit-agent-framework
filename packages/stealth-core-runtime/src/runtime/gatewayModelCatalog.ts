@@ -24,11 +24,16 @@
  * which is the current behavior. Never throws, never blocks a turn.
  */
 import { registerModelCapabilities, type ModelCapabilities, type ModelTier } from './modelCapabilities';
+import { MODEL_ROUTING_CAPABILITIES } from '../gatewayRoute';
 
 /** Shape returned by GET /api/stealth/models. Extra fields are ignored. */
 interface GatewayModelInfo {
   id?: string;
   displayName?: string;
+  description?: string;
+  routingPool?: string;
+  primaryModel?: { id?: unknown; displayName?: unknown; hosting?: unknown; vision?: unknown };
+  reasoningEffort?: string;
   contextWindow?: number;
   contextLength?: number;
   tier?: string;
@@ -54,6 +59,10 @@ export interface GatewayCatalogEntry {
   id: string;
   caps: ModelCapabilities;
   available: boolean;
+  description?: string;
+  routingPool?: string;
+  primaryModel?: { id: string; displayName: string; hosting: 'local' | 'cloud'; vision: boolean };
+  reasoningEffort?: string;
   recommendedMaxIterations?: number;
   /** What this caller would be served right now (routing disclosure). */
   servedBy?: GatewayServedBy;
@@ -104,12 +113,23 @@ export function catalogEntryToCapabilities(model: GatewayModelInfo): GatewayCata
       ? model.contextLength
       : 8192;
   const servedBy = readServedBy(model.servedBy);
+  const clean = (value: unknown) => typeof value === 'string' && value.trim()
+    ? value.replace(/[\r\n]+/g, ' ').trim() : undefined;
+  const primary = model.primaryModel;
+  const primaryModel: GatewayCatalogEntry['primaryModel'] = primary && clean(primary.id) &&
+    (primary.hosting === 'local' || primary.hosting === 'cloud')
+    ? { id: clean(primary.id)!, displayName: clean(primary.displayName) ?? clean(primary.id)!, hosting: primary.hosting, vision: primary.vision === true }
+    : undefined;
   const unavailableReason = typeof model.unavailableReason === 'string' && model.unavailableReason.trim()
     ? model.unavailableReason.replace(/[\r\n]+/g, ' ').trim()
     : undefined;
   return {
     id,
     available: model.available !== false,
+    ...(clean(model.description) ? { description: clean(model.description) } : {}),
+    ...(clean(model.routingPool) ? { routingPool: clean(model.routingPool) } : {}),
+    ...(clean(model.reasoningEffort) ? { reasoningEffort: clean(model.reasoningEffort) } : {}),
+    ...(primaryModel ? { primaryModel } : {}),
     recommendedMaxIterations: typeof model.recommendedMaxIterations === 'number'
       ? model.recommendedMaxIterations
       : undefined,
@@ -137,6 +157,8 @@ export interface FetchGatewayCatalogOptions {
   apiKey?: string;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+  /** Host opt-in; older hosts must not discover image-handoff preview routes. */
+  modelRouting?: boolean;
 }
 
 /**
@@ -154,6 +176,7 @@ export async function syncGatewayModelCapabilities(
   const url = `${gatewayUrl.replace(/\/+$/, '')}/api/stealth/models`;
   try {
     const headers: Record<string, string> = { Accept: 'application/json' };
+    if (options.modelRouting) {headers['X-Bandit-Capabilities'] = MODEL_ROUTING_CAPABILITIES;}
     if (apiKey) {headers.Authorization = `Bearer ${apiKey}`;}
     const res = await doFetch(url, {
       headers,

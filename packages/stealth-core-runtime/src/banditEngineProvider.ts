@@ -13,6 +13,7 @@ import {
   readWithIdleTimeout
 } from './streamIdleTimeout';
 import { RoutingNoticeTracker } from './gatewayRoutingNotice';
+import { MODEL_ROUTING_CAPABILITIES } from './gatewayRoute';
 
 export interface ChatProvider {
   chat(request: AIChatRequest): AsyncIterable<AIChatResponse>;
@@ -22,6 +23,8 @@ export type ProviderKind = 'bandit' | 'ollama' | 'openai-compatible';
 
 export interface ProviderSettings {
   kind: ProviderKind;
+  /** Host supports image history and actual-route disclosure; opt-in only. */
+  modelRouting?: boolean;
   apiKey?: string;
   apiUrl?: string;
   /** Primary Ollama endpoint — local Mac (localhost:11434) or LAN. Never RunPod. */
@@ -630,7 +633,7 @@ export async function createProvider(settings: ProviderSettings): Promise<ChatPr
   if (settings.kind === 'bandit') {
     const apiUrl = normalizeBanditApiUrl(settings.apiUrl);
     const apiKey = settings.apiKey?.trim();
-    return createDirectBanditProvider(apiUrl, apiKey, settings.fetchImpl);
+    return createDirectBanditProvider(apiUrl, apiKey, settings.fetchImpl, settings.modelRouting);
   }
 
   if (settings.kind === 'ollama') {
@@ -780,7 +783,8 @@ function buildOpenAICompatibleHeaders(
 function createDirectBanditProvider(
   apiUrl: string,
   apiKey: string | undefined,
-  fetchImpl?: typeof fetch
+  fetchImpl?: typeof fetch,
+  modelRouting = false
 ): ChatProvider {
   return {
     chat(request: AIChatRequest): AsyncIterable<AIChatResponse> {
@@ -795,7 +799,7 @@ function createDirectBanditProvider(
           // gibberish before the actual response arrived.)
           const response = await fetchWithRetry(apiUrl, {
             method: 'POST',
-            headers: buildHeaders(apiKey),
+            headers: buildHeaders(apiKey, modelRouting),
             body: JSON.stringify(payload),
             signal: controller.signal
           }, { fetchImpl });
@@ -882,7 +886,7 @@ function createDirectBanditProvider(
   };
 }
 
-function buildHeaders(apiKey: string | undefined): Record<string, string> {
+function buildHeaders(apiKey: string | undefined, modelRouting = false): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     // Agent framework requests carry structured tool-call escape rules in
@@ -898,6 +902,7 @@ function buildHeaders(apiKey: string | undefined): Record<string, string> {
   if (apiKey) {
     headers.Authorization = `Bearer ${apiKey}`;
   }
+  if (modelRouting) {headers['X-Bandit-Capabilities'] = MODEL_ROUTING_CAPABILITIES;}
 
   return headers;
 }
