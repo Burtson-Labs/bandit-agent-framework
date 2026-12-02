@@ -69,6 +69,7 @@ const DEFAULT_KEEP_RECENT = 4;
 const DEFAULT_CPT = 4;
 
 const TOOL_RESULT_PREFIX = '<tool_result name="';
+const MISSING_IMAGE_CONTEXT = '[Earlier image attachments were removed during context compaction. They are no longer available; ask for the images again if needed.]';
 
 /** Heuristic token count — good enough for budget checks. */
 function estimateTokens(content: string, cpt: number): number {
@@ -228,10 +229,10 @@ export function compactToolMessages(
   for (let i = 0; i < messages.length; i++) {
     const shortened = shortenedCalls.get(i);
     if (summarized.has(i)) {
-      out.push({ role: messages[i].role, content: summarizeToolResult(messages[i].content) });
+      out.push({ ...messages[i], content: summarizeToolResult(messages[i].content) });
       messagesCompacted++;
     } else if (shortened !== undefined) {
-      out.push({ role: messages[i].role, content: shortened });
+      out.push({ ...messages[i], content: shortened });
       messagesCompacted++;
     } else {
       out.push(messages[i]);
@@ -246,21 +247,27 @@ export function compactToolMessages(
   // Only to fit the budget, never to make headroom: this drops whole
   // messages, which the target is not worth.
   if (afterTokens > budget) {
-    const systemIndices = new Set<number>();
     const firstUserIndex = out.findIndex((m) => m.role === 'user');
-    out.forEach((m, i) => {
-      if (m.role === 'system') {systemIndices.add(i);}
-    });
+    let hasMissingImageContext = out.some((m) => m.content === MISSING_IMAGE_CONTEXT);
     // Walk forward from iteration after the first user, drop messages
     // until budget fits or we hit the last two (needed for model state).
     let i = firstUserIndex + 1;
     while (afterTokens > budget && i < out.length - 2) {
-      if (systemIndices.has(i)) {
+      if (out[i].role === 'system' || out[i].content === MISSING_IMAGE_CONTEXT) {
         i++;
         continue;
       }
       const droppedTokens = estimateTokens(out[i].content, cpt);
-      out.splice(i, 1);
+      if (out[i].images?.length && !hasMissingImageContext) {
+        // Keep one explicit marker, never raw image bytes, when the last
+        // resort must discard visual context. It survives later passes.
+        out.splice(i, 1, { role: 'user', content: MISSING_IMAGE_CONTEXT });
+        afterTokens += estimateTokens(MISSING_IMAGE_CONTEXT, cpt);
+        hasMissingImageContext = true;
+        i++;
+      } else {
+        out.splice(i, 1);
+      }
       afterTokens -= droppedTokens;
       messagesCompacted++;
       // Don't advance i — splice shifted subsequent messages left.

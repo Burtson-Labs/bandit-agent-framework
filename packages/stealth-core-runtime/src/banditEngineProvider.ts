@@ -4,7 +4,7 @@ import type {
   AIMessageContent,
   AIMessageContentPart
 } from './types/bandit';
-import { resolveOllamaRuntimeOptions } from './runtime/modelCapabilities';
+import { getModelCapabilities, resolveOllamaRuntimeOptions } from './runtime/modelCapabilities';
 import { resolveToolHistoryMode, toOllamaToolHistory, toPartsToolHistory } from './toolHistory';
 import { ModelOutputLoopError, ModelThinkingBudgetError, OutputLoopDetector, resolveThinkingBudgetChars } from './outputLoopDetector';
 import {
@@ -13,6 +13,7 @@ import {
   readWithIdleTimeout
 } from './streamIdleTimeout';
 import { RoutingNoticeTracker } from './gatewayRoutingNotice';
+import { MODEL_ROUTING_CAPABILITIES, type GatewayRouteListener } from './gatewayRoute';
 
 export interface ChatProvider {
   chat(request: AIChatRequest): AsyncIterable<AIChatResponse>;
@@ -22,6 +23,10 @@ export type ProviderKind = 'bandit' | 'ollama' | 'openai-compatible';
 
 export interface ProviderSettings {
   kind: ProviderKind;
+  /** Host supports image history and actual-route disclosure; opt-in only. */
+  modelRouting?: boolean;
+  /** Route details for this provider's requests, isolated from other sessions. */
+  onRoute?: GatewayRouteListener;
   apiKey?: string;
   apiUrl?: string;
   /** Primary Ollama endpoint — local Mac (localhost:11434) or LAN. Never RunPod. */
@@ -191,30 +196,44 @@ function dedupeStrings(values: string[]): string[] {
   return deduped;
 }
 
-function normalizeOllamaImage(candidate: string | undefined): string | undefined {
-  const normalized = normalizeImageUrl(candidate);
-  if (!normalized) {
-    return undefined;
+function normalizeOllamaImage(candidate: string | undefined): string {
+  const value = typeof candidate === 'string' ? candidate.trim() : '';
+  if (/^https?:/i.test(value)) {
+    throw new Error('Direct Ollama cannot read remote image URLs. Attach the image bytes or choose a vision-capable hosted route.');
   }
-  if (/^https?:/i.test(normalized)) {
-    return undefined;
+  const dataUri = /^data:image\/[a-z0-9.+-]+;base64,([\s\S]+)$/i.exec(value);
+  const bytes = dataUri ? dataUri[1].trim() : value;
+  // Validate the encoding, not the image format. Ollama decodes image formats;
+  // this boundary must never silently discard an attachment or fetch a URL.
+  // A repeated four-character group overflows V8's regexp stack for an
+  // ordinary multi-megabyte screenshot. Keep the character scan flat.
+  const validBase64 = /^[A-Za-z0-9+/]*={0,2}$/.test(bytes) &&
+    (bytes.endsWith('=') ? bytes.length % 4 === 0 : bytes.length % 4 !== 1);
+  if (!bytes || !validBase64) {
+    throw new Error('Direct Ollama requires image bytes encoded as base64 or an image base64 data URI. Reattach the image.');
   }
-  if (!/^data:/i.test(normalized)) {
-    return normalized;
+  return bytes;
+}
+
+function assertDirectModelAcceptsImages(request: AIChatRequest, model: string): void {
+  const hasImages = (request.images?.length ?? 0) > 0 || request.messages.some((message) =>
+    Array.isArray(message.content) && message.content.some((part) => part?.type === 'image_url'));
+  if (!hasImages) {return;}
+  const capabilities = getModelCapabilities(model);
+  // Unknown/custom endpoints may support vision. Reject only an actual known
+  // profile or discovered capability, not the conservative default profile.
+  if (capabilities !== getModelCapabilities('') && !capabilities.supportsVision) {
+    throw new Error('The selected direct model does not support images. Choose a vision-capable model or a Bandit route with image handoff.');
   }
-  const commaIndex = normalized.indexOf(',');
-  if (commaIndex < 0 || commaIndex === normalized.length - 1) {
-    return undefined;
-  }
-  return normalized.slice(commaIndex + 1).trim();
 }
 
 export function normalizeOllamaMessages(request: AIChatRequest): Array<{ role: string; content: string; images?: string[] }> {
   const normalizedMessages = request.messages.map((message) => {
+    if (Array.isArray(message.content) && message.content.some((part) => part?.type === 'image_url' && !extractImageUrl(part))) {
+      throw new Error('Direct Ollama received an invalid image attachment. Reattach the image.');
+    }
     const { text, imageUrls } = splitMessageContent((message as { content?: AIMessageContent }).content);
-    const images = imageUrls
-      .map((url) => normalizeOllamaImage(url))
-      .filter((image): image is string => Boolean(image));
+    const images = imageUrls.map((url) => normalizeOllamaImage(url));
     if (images.length > 0) {
       return { role: message.role, content: text, images };
     }
@@ -222,8 +241,7 @@ export function normalizeOllamaMessages(request: AIChatRequest): Array<{ role: s
   });
 
   const requestImages = (Array.isArray(request.images) ? request.images : [])
-    .map((image) => normalizeOllamaImage(image))
-    .filter((image): image is string => Boolean(image));
+    .map((image) => normalizeOllamaImage(image));
 
   if (requestImages.length === 0) {
     return normalizedMessages;
@@ -497,6 +515,7 @@ function createDirectOllamaProvider(
     chat(request: AIChatRequest): AsyncIterable<AIChatResponse> {
       const iterator = async function* (): AsyncGenerator<AIChatResponse> {
         const model = request.model || defaultModel;
+        assertDirectModelAcceptsImages(request, model);
         const wantsJson = detectJsonRequest(request);
 
         // Tier-derived defaults for num_ctx + keep_alive. Without these
@@ -630,7 +649,7 @@ export async function createProvider(settings: ProviderSettings): Promise<ChatPr
   if (settings.kind === 'bandit') {
     const apiUrl = normalizeBanditApiUrl(settings.apiUrl);
     const apiKey = settings.apiKey?.trim();
-    return createDirectBanditProvider(apiUrl, apiKey, settings.fetchImpl);
+    return createDirectBanditProvider(apiUrl, apiKey, settings.fetchImpl, settings.modelRouting, settings.onRoute);
   }
 
   if (settings.kind === 'ollama') {
@@ -680,6 +699,7 @@ function createDirectOpenAICompatibleProvider(
     chat(request: AIChatRequest): AsyncIterable<AIChatResponse> {
       const controller = new AbortController();
       const iterator = async function* (): AsyncGenerator<AIChatResponse> {
+        assertDirectModelAcceptsImages(request, request.model);
         // The caller's signal (Esc, the no-token watchdog, the loop detector)
         // must cancel the HTTP request, as on the Ollama path. Without it an
         // abandoned request kept generating: on a one-GPU llama.cpp or vLLM
@@ -780,7 +800,9 @@ function buildOpenAICompatibleHeaders(
 function createDirectBanditProvider(
   apiUrl: string,
   apiKey: string | undefined,
-  fetchImpl?: typeof fetch
+  fetchImpl?: typeof fetch,
+  modelRouting = false,
+  onRoute?: GatewayRouteListener
 ): ChatProvider {
   return {
     chat(request: AIChatRequest): AsyncIterable<AIChatResponse> {
@@ -795,7 +817,7 @@ function createDirectBanditProvider(
           // gibberish before the actual response arrived.)
           const response = await fetchWithRetry(apiUrl, {
             method: 'POST',
-            headers: buildHeaders(apiKey),
+            headers: buildHeaders(apiKey, modelRouting),
             body: JSON.stringify(payload),
             signal: controller.signal
           }, { fetchImpl });
@@ -848,7 +870,7 @@ function createDirectBanditProvider(
 
           // Routing disclosure (gatewayRoutingNotice.ts): announced to the
           // host's listeners before the content it applies to.
-          const notices = new RoutingNoticeTracker(response.headers);
+          const notices = new RoutingNoticeTracker(response.headers, onRoute);
 
           if (payload.stream) {
             yield* streamBanditResponse(response, notices);
@@ -882,7 +904,7 @@ function createDirectBanditProvider(
   };
 }
 
-function buildHeaders(apiKey: string | undefined): Record<string, string> {
+function buildHeaders(apiKey: string | undefined, modelRouting = false): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     // Agent framework requests carry structured tool-call escape rules in
@@ -898,6 +920,7 @@ function buildHeaders(apiKey: string | undefined): Record<string, string> {
   if (apiKey) {
     headers.Authorization = `Bearer ${apiKey}`;
   }
+  if (modelRouting) {headers['X-Bandit-Capabilities'] = MODEL_ROUTING_CAPABILITIES;}
 
   return headers;
 }

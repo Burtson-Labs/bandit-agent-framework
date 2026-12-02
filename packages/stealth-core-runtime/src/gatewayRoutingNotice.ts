@@ -22,6 +22,8 @@
  * it (once per distinct message per session is the contract's rule).
  */
 
+import { GatewayRouteTracker, type GatewayRouteListener } from './gatewayRoute';
+
 /** Machine codes the gateway sends in `X-Bandit-Notice-Reason` / `bandit_notice.reason`. */
 export type GatewayRoutingReason =
   | 'unpaid'
@@ -180,11 +182,13 @@ export function emitGatewayRoutingNotice(notice: GatewayRoutingNotice): void {
  * the same event), and each distinct message once per response.
  */
 export class RoutingNoticeTracker {
+  private readonly routes: GatewayRouteTracker;
   private readonly headers: GatewayRoutingHeaders;
   private readonly announced = new Set<string>();
   private headerPending: boolean;
 
-  constructor(headers: HeaderSource | null | undefined) {
+  constructor(headers: HeaderSource | null | undefined, onRoute?: GatewayRouteListener) {
+    this.routes = new GatewayRouteTracker(onRoute);
     this.headers = readGatewayRoutingHeaders(headers);
     this.headerPending = Boolean(this.headers.notice);
   }
@@ -195,6 +199,7 @@ export class RoutingNoticeTracker {
 
   /** Inspect a parsed chunk / body; returns the notice when it carried a new one. */
   observe(body: unknown, source: 'stream' | 'body'): GatewayRoutingNotice | null {
+    this.routes.observe(body, source);
     const notice = routingNoticeFromBody(body, source, this.headers);
     if (!notice) {return null;}
     // The header and the first body notice describe the same event.

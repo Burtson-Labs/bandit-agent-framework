@@ -70,6 +70,8 @@ export {
   type GatewayRoutingReason
 } from './gatewayRoutingNotice';
 export { syncGatewayModelCapabilities, catalogEntryToCapabilities, type GatewayCatalogEntry, type GatewayServedBy, type FetchGatewayCatalogOptions } from './runtime/gatewayModelCatalog';
+export { gatewayRouteFromBody, gatewayRouteText, onGatewayRoute, GatewayRouteTracker, MODEL_ROUTING_CAPABILITIES, type GatewayRoute, type GatewayRouteListener } from './gatewayRoute';
+export { attachTurnImages } from './turnImages';
 export { MODEL_BEHAVIOR_CONFIG_SCHEMA_VERSION, getModelBehaviorProfile, getBuiltInModelBehaviorProfiles, registerModelBehaviorOverride, registerModelBehaviorConfig, parseModelBehaviorConfig, clearModelBehaviorOverrides } from './runtime/modelBehavior';
 export { modelsDevAllowed, queryModelsDevCapabilities, queryOpenAICompatibleModelInfo } from './runtime/modelsDevCatalog';
 export type { ModelCapabilities, ModelTier, OllamaRuntimeOptions, OllamaContextCheck, OllamaShowResponse, RegisterCapabilitiesOptions } from './runtime/modelCapabilities';

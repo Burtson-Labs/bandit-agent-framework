@@ -48,6 +48,18 @@ describe('shipped capability table', () => {
 });
 
 describe('catalogEntryToCapabilities', () => {
+  it('keeps route vision separate from a text-only primary and retains disclosure', () => {
+    const entry = catalogEntryToCapabilities({
+      id: 'bandit-ergo-preview', displayName: 'Ergo Preview', vision: true, tools: true,
+      description: 'Images use a vision model.', routingPool: 'ergo-preview', reasoningEffort: 'low',
+      primaryModel: { id: 'amazon/ergo-1.0', displayName: 'Amazon Ergo', hosting: 'cloud', vision: false }
+    });
+    expect(entry).toMatchObject({
+      description: 'Images use a vision model.', routingPool: 'ergo-preview', reasoningEffort: 'low',
+      primaryModel: { id: 'amazon/ergo-1.0', hosting: 'cloud', vision: false },
+      caps: { label: 'Ergo Preview', supportsVision: true, supportsToolCalling: true }
+    });
+  });
   it('maps a catalog row onto a capability profile', () => {
     const entry = catalogEntryToCapabilities({
       id: 'bandit-core-2',
