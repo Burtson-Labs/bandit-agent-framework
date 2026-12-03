@@ -4,7 +4,7 @@
  * After parseToolCalls returns the raw list of `<tool_call>` blocks the
  * model emitted in one iteration, the loop has to:
  *
- *   1. Drop byte-identical duplicate calls (panic-fanout mode emits the
+ *   1. Drop equivalent duplicate calls (panic-fanout mode emits the
  *      same search multiple times — observed 2026-04-26 with gpt-oss:120b
  *      on H100 fanning out 25 calls in one iteration, four of them
  *      identical `search_code writeInsightsReport`s).
@@ -26,6 +26,7 @@
  * via the supplied callback. The original input list is not mutated.
  */
 import type { ParsedToolCall } from '../tool-use-parser';
+import { canonicalToolValue } from './toolProgress';
 
 export type ToolCallNormalizeEmit = (type: string, payload?: unknown) => void;
 
@@ -47,7 +48,7 @@ export interface NormalizeToolCallBatchArgs {
 export interface NormalizeToolCallBatchResult {
   /** The final list of calls to execute this iteration. */
   accepted: ParsedToolCall[];
-  /** Byte-identical duplicates removed. */
+  /** Duplicates with the same canonical parameters removed. */
   dedupedCount: number;
   /** Excess foreground `task` calls dropped (kept at most one). */
   droppedForegroundTaskCalls: number;
@@ -63,15 +64,15 @@ export function normalizeToolCallBatch(args: NormalizeToolCallBatchArgs): Normal
   const { iteration, maxParallelTools, maxTotalTools, totalToolsExecuted, emit } = args;
   let accepted: ParsedToolCall[] = [...args.toolCalls];
 
-  // 1. Byte-identical dedup. `${name}::${JSON.stringify(params)}` is the
-  // signature. Only runs when there are 2+ calls — single-call iterations
+  // 1. Canonical dedup also catches reordered keys before parallel execution.
+  // Only runs when there are 2+ calls — single-call iterations
   // can't contain a duplicate of themselves.
   let dedupedCount = 0;
   if (accepted.length > 1) {
     const seen = new Set<string>();
     const deduped: ParsedToolCall[] = [];
     for (const tc of accepted) {
-      const sig = `${tc.name}::${JSON.stringify(tc.params)}`;
+      const sig = `${tc.name}::${canonicalToolValue(tc.params)}`;
       if (seen.has(sig)) {
         dedupedCount++;
         continue;

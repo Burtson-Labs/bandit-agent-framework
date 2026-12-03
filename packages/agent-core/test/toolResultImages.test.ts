@@ -1,3 +1,4 @@
+import { ToolProgressLedger } from '../src/tools/loop/toolProgress';
 /**
  * ToolResult.images and ToolResult.origin through the loop.
  *
@@ -99,8 +100,7 @@ describe('createToolDispatcher — passthrough', () => {
       ctx: testCtx,
       beforeToolExecute: () => ({ allow: true }),
       emit,
-      recentCallKeys: [],
-      repeatLimit: 3,
+      progressLedger: new ToolProgressLedger(),
       filesReadThisTurn: new Set(),
       filesWrittenThisTurn: new Set(),
       isFileEditTool: () => false,

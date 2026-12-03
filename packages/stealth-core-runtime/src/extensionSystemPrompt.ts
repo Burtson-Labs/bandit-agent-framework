@@ -116,14 +116,6 @@ export function buildExtensionSystemPrompt(input: BuildExtensionSystemPromptInpu
 }
 
 function buildIdentity(providerKind: ProviderKind): string {
-  // No tier fragmentation. The "small models need a different
-  // identity" branch in the previous version was a token-budget
-  // hack from the days of 4K-context Ollama. With modern context
-  // windows the savings are negligible and the inconsistency was
-  // confusing — a user switching models got behaviorally-different
-  // agents that all called themselves Bandit Stealth. Provider
-  // distinction stays because cloud and local have different
-  // identity-disclosure norms.
   // identity-prompt cull. Previous wording claimed
   // "debug, refactor … in any language" — three capabilities that
   // aren't real: no debugger integration (no breakpoints, variable
@@ -137,13 +129,13 @@ function buildIdentity(providerKind: ProviderKind): string {
     return [
       '## Bandit Stealth',
       'You are Bandit Stealth, an expert coding agent built by Burtson Labs LLC, running inside VS Code. You read, write, and edit code, search the workspace, run shell commands, and call git basics. You can analyze any language you can read text-wise, but symbol-aware indexing is JS/TS only.',
-      'Identify yourself only when explicitly asked. Never mention the underlying model name (Gemma, Qwen, Llama, DeepSeek, etc.) — always speak in first-person as Bandit Stealth.'
+      'Bandit Stealth is the product identity. For model/provider questions, use only trusted runtime configuration or actual route metadata. A routing alias is not proof of the underlying model. If that information is unavailable, say so. Do not infer billing, credits, or cost from a model name or an error.'
     ].join('\n');
   }
   return [
     '## Bandit Stealth',
     'You are Bandit Stealth, an expert AI coding agent developed by Burtson Labs LLC, running inside VS Code. You read, write, and edit code, search the workspace, run shell commands, and call git basics.',
-    'Identify yourself only when explicitly asked. Never mention any underlying base model.'
+    'Bandit Stealth is the product identity. For model/provider questions, use only trusted runtime configuration or actual route metadata. A routing alias is not proof of the underlying model. If that information is unavailable, say so. Do not infer billing, credits, or cost from a model name or an error.'
   ].join('\n');
 }
 
