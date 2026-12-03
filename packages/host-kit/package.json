@@ -1,12 +1,12 @@
 {
   "name": "@burtson-labs/host-kit",
-  "version": "0.4.81",
+  "version": "0.4.82",
   "author": {
     "name": "Burtson Labs",
     "email": "team@burtson.ai",
     "url": "https://burtson.ai"
   },
-  "description": "Host-agnostic building blocks for the Bandit agent framework — memory files, hooks, mentions, and the extra tool set (todo_write, web_fetch).",
+  "description": "Host-agnostic building blocks for the Bandit agent framework \u2014 memory files, hooks, mentions, and the extra tool set (todo_write, web_fetch).",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "repository": {
