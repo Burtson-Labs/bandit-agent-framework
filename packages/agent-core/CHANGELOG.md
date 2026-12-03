@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.109
+
+- Stop repeated failed tool calls and alternating edit cycles after a bounded recovery attempt, with an honest incomplete result instead of repeatedly extending the run.
+- Count completed tool outcomes as progress while preserving intentional status polling, cancellation and mid-turn corrections.
+
 ## 1.6.108
 
 - History compaction preserves images on summarized tool results and calls. If the context budget requires removing an entire image-bearing message, a persistent note says those images are no longer available and should be requested again when needed.

@@ -349,12 +349,7 @@ describe('getArtifact', () => {
     const calls: Array<{ url: string; method?: string; auth?: string }> = [];
     const fetchImpl = (async (url: string, init?: { method?: string; headers?: Record<string, string> }) => {
       calls.push({ url, method: init?.method, auth: (init?.headers ?? {}).authorization });
-      return {
-        ok: true,
-        status: 200,
-        headers: { get: (h: string) => (h.toLowerCase() === 'content-type' ? 'text/html' : null) },
-        text: async () => '<h1>current</h1>',
-      } as unknown as Response;
+      return new Response('<h1>current</h1>', { headers: { 'content-type': 'text/html' } });
     }) as unknown as typeof fetch;
 
     const r = await getArtifact({
@@ -364,7 +359,7 @@ describe('getArtifact', () => {
       fetchImpl,
     });
 
-    expect(r).toEqual({ key: 'owner-x/abc-report.html', contentType: 'text/html', content: '<h1>current</h1>' });
+    expect(r).toEqual({ key: 'owner-x/abc-report.html', contentType: 'text/html', content: '<h1>current</h1>', bytes: new TextEncoder().encode('<h1>current</h1>') });
     expect(calls[0]).toMatchObject({ url: 'https://s3.burtson.ai/api/artifact/owner-x/abc-report.html', auth: 'Bearer jwt-9' });
     expect(calls[0].method).toBeUndefined(); // GET
   });

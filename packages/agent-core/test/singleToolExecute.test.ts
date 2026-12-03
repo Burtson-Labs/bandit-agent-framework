@@ -1,9 +1,10 @@
+import { ToolProgressLedger } from '../src/tools/loop/toolProgress';
 /**
  * Contract tests for `createToolDispatcher` — the per-tool execution
  * factory extracted from ToolUseLoop.runWithMessages (Arc 3 Session 1).
  *
  * Pins the load-bearing behaviors of the per-tool dispatcher:
- *   - Repeat-call breaker fires after `repeatLimit` identical signatures.
+ *   - Repeat-call breaker fires after three identical signatures.
  *   - Repeat-key distinguishes "same edit retried" (path + payload hash)
  *     from "different edits to the same file" — the bug captured in the
  *     S3Api 8-method comment-rewrite case.
@@ -46,8 +47,7 @@ function makeDeps(overrides: Partial<Parameters<typeof createToolDispatcher>[0]>
     ctx: testCtx,
     beforeToolExecute: () => ({ allow: true }),
     emit,
-    recentCallKeys: [] as string[],
-    repeatLimit: 3,
+    progressLedger: new ToolProgressLedger(),
     filesReadThisTurn: new Set<string>(),
     filesWrittenThisTurn: new Set<string>(),
     isFileEditTool: (n: string) =>
@@ -59,11 +59,11 @@ function makeDeps(overrides: Partial<Parameters<typeof createToolDispatcher>[0]>
 }
 
 describe('createToolDispatcher — repeat-call breaker', () => {
-  it('returns the loop-detected error after `repeatLimit` identical calls', async () => {
+  it('returns the loop-detected error after three identical calls', async () => {
     const tool = buildEditTool('write_file', async () => ({ output: 'ok' }));
     const reg = new ToolRegistry();
     reg.register(tool);
-    const { deps, emitted } = makeDeps({ registry: reg, repeatLimit: 3 });
+    const { deps, emitted } = makeDeps({ registry: reg });
     const dispatch = createToolDispatcher(deps);
     const call = tc('write_file', { path: 'a.ts', content: 'X' });
     const r1 = await dispatch(call);
@@ -77,11 +77,11 @@ describe('createToolDispatcher — repeat-call breaker', () => {
     expect(breaker).toBeDefined();
   });
 
-  it('does NOT trip on 3 different edits to the same file (payload-hashed key)', async () => {
+  it('does NOT trip on 3 different edits to the same file (full canonical payload)', async () => {
     const tool = buildEditTool('apply_edit', async () => ({ output: 'edited' }));
     const reg = new ToolRegistry();
     reg.register(tool);
-    const { deps, emitted } = makeDeps({ registry: reg, repeatLimit: 3 });
+    const { deps, emitted } = makeDeps({ registry: reg });
     const dispatch = createToolDispatcher(deps);
     await dispatch(tc('apply_edit', { path: 'a.ts', find: 'foo', replace: 'bar' }));
     await dispatch(tc('apply_edit', { path: 'a.ts', find: 'baz', replace: 'qux' }));
@@ -308,7 +308,7 @@ describe('createToolDispatcher — reads at different ranges are progress', () =
     const tool = buildEditTool('read_file', async () => ({ output: 'lines' }));
     const reg = new ToolRegistry();
     reg.register(tool);
-    const { deps, emitted } = makeDeps({ registry: reg, repeatLimit: 3 });
+    const { deps, emitted } = makeDeps({ registry: reg });
     const dispatch = createToolDispatcher(deps);
     await dispatch(tc('read_file', { path: 'a.html', limit: '60' }));
     await dispatch(tc('read_file', { path: 'a.html', offset: '120', limit: '80' }));
@@ -317,18 +317,18 @@ describe('createToolDispatcher — reads at different ranges are progress', () =
     expect(emitted.find((e) => e.type === 'tool_loop:repeat_breaker')).toBeUndefined();
   });
 
-  it('still trips on the identical read three times, with a read-specific message', async () => {
+  it('allows repeated reads but does not count unchanged results as progress', async () => {
     const tool = buildEditTool('read_file', async () => ({ output: 'lines' }));
     const reg = new ToolRegistry();
     reg.register(tool);
-    const { deps } = makeDeps({ registry: reg, repeatLimit: 3 });
+    const { deps } = makeDeps({ registry: reg });
     const dispatch = createToolDispatcher(deps);
     const call = tc('read_file', { path: 'a.html', offset: '100', limit: '25' });
     await dispatch(call);
     await dispatch(call);
     const r3 = await dispatch(call);
-    expect(r3.isError).toBe(true);
-    expect(r3.output).toContain('identical parameters');
-    expect(r3.output).not.toContain('malformed');
+    expect(r3.isError).toBeFalsy();
+    expect(r3.progress).toBe(false);
+    expect(r3.output).toBe('lines');
   });
 });

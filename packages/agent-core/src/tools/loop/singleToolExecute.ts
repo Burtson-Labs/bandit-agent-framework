@@ -3,12 +3,8 @@
  *
  * The dispatcher takes one ParsedToolCall and runs it end-to-end:
  *
- *  - Build a coarse signature for the repeat-call breaker (the model's
- *    "I'll just retry the same broken write 4 times in a row" failure
- *    mode). The window is `repeatLimit` calls; once all entries are
- *    identical, the dispatcher short-circuits with a stop-this-now error
- *    instead of running the tool.
  *  - Look up the tool in the registry. Unknown tool → error result.
+ *  - Consult the per-turn outcome ledger before repeating a mutation cycle.
  *  - Run the host's `beforeToolExecute` gate. Blocked → error result.
  *  - Execute the tool. On success: bump the success-only edit counter
  *    via `onEditToolSucceeded()` for file-editing tools, and record the
@@ -18,7 +14,7 @@
  *    redacted output snippet) after.
  *
  * The factory captures all the per-turn deps in a closure and returns
- * a single async function. Mutable turn-state — `recentCallKeys`,
+ * a single async function. Mutable turn-state — `progressLedger`,
  * `filesReadThisTurn`, `filesWrittenThisTurn` — is passed by reference
  * so the dispatcher mutates the same objects the orchestrator (and the
  * loop's detector pipeline) read.
@@ -33,6 +29,8 @@ import type { ToolExecutionContext, ToolResult } from '../tool-types';
 import type { ToolRegistry } from '../tool-registry';
 import { applySecretRedactionIfEnabled } from '../tool-use-parser';
 import { unknownToolMessage } from './toolNameSuggest';
+import { MUTATING_FILE_TOOLS } from './parallelExecute';
+import { isObservationPoll, type ToolProgressLedger } from './toolProgress';
 
 export type DispatchEmit = (type: string, payload?: unknown) => void;
 export type BeforeToolExecuteFn = (
@@ -44,10 +42,8 @@ export interface ToolDispatchDeps {
   ctx: ToolExecutionContext;
   beforeToolExecute: BeforeToolExecuteFn;
   emit: DispatchEmit;
-  /** Mutable turn-state — rolling window of recent call signatures. */
-  recentCallKeys: string[];
-  /** Cap on the rolling window; identical keys filling it trip the breaker. */
-  repeatLimit: number;
+  /** Bounded outcome ledger shared by every dispatcher in this turn. */
+  progressLedger: ToolProgressLedger;
   /** Mutable set of basenames read this turn (used by false-completion detector). */
   filesReadThisTurn: Set<string>;
   /** Mutable set of basenames written this turn. */
@@ -64,6 +60,10 @@ export type ToolDispatchResult = {
   name: string;
   output: string;
   isError?: boolean;
+  /** Evidence for loop control; never inferred from output prose. */
+  progress?: boolean;
+  repeatBlocked?: boolean;
+  polling?: boolean;
   /** Carried through from ToolResult: pictures for the results message. */
   images?: string[];
   /** Carried through from ToolResult: where the output came from (the envelope's origin attribute). */
@@ -76,8 +76,7 @@ export function createToolDispatcher(deps: ToolDispatchDeps): (tc: ParsedToolCal
     ctx,
     beforeToolExecute,
     emit,
-    recentCallKeys,
-    repeatLimit,
+    progressLedger,
     filesReadThisTurn,
     filesWrittenThisTurn,
     isFileEditTool,
@@ -85,54 +84,6 @@ export function createToolDispatcher(deps: ToolDispatchDeps): (tc: ParsedToolCal
   } = deps;
 
   return async function dispatchOne(tc: ParsedToolCall): Promise<ToolDispatchResult> {
-    // Build a coarse signature for repeat detection. For file-writing
-    // tools (write_file, apply_edit, replace_range) we key on path + a short hash of
-    // the find/replace/content so we catch "same edit retried with
-    // same payload" (the original target — model corrupted a write
-    // and is looping) WITHOUT flagging "8 different edits to the
-    // same file" (legitimate batch refactor — // on S3Api with gpt-oss commenting all methods in one .cs file).
-    // For other tools we fall back to a truncated JSON of the params
-    // so unrelated calls don't collide.
-    const pathish = tc.params.path ?? tc.params.file ?? tc.params.filepath;
-    const isEditTool = tc.name === 'apply_edit' || tc.name === 'replace_range' || tc.name === 'write_file';
-    let callKey: string;
-    if (pathish && isEditTool) {
-      // Cheap deterministic hash of the payload — enough to
-      // distinguish 8 different edits to the same file. Not
-      // crypto, just collision-resistant for a window of 3 calls.
-      const payload = `${tc.params.find ?? ''}::${tc.params.replace ?? ''}::${tc.params.content ?? ''}::${tc.params.start_line ?? ''}::${tc.params.end_line ?? ''}`;
-      let h = 0;
-      for (let i = 0; i < payload.length; i++) {
-        h = (h * 31 + payload.charCodeAt(i)) | 0;
-      }
-      callKey = `${tc.name}::${pathish}::${h.toString(36)}`;
-    } else if (pathish) {
-      // Reads (and any other path-taking tool) key on the RANGE too: three
-      // read_file calls at different offsets on one file are how a model
-      // finds the line it needs, not a loop. Keying on path alone tripped
-      // the breaker on the 3rd read and then blamed "a malformed write".
-      const range = [tc.params.offset, tc.params.limit, tc.params.start_line, tc.params.end_line, tc.params.pages]
-        .map((v) => (v === undefined || v === null ? '' : String(v)))
-        .join(':');
-      callKey = `${tc.name}::${pathish}::${range}`;
-    } else {
-      callKey = `${tc.name}::${JSON.stringify(tc.params).slice(0, 160)}`;
-    }
-    recentCallKeys.push(callKey);
-    if (recentCallKeys.length > repeatLimit) {recentCallKeys.shift();}
-    if (
-      recentCallKeys.length === repeatLimit &&
-      recentCallKeys.every((k) => k === callKey)
-    ) {
-      emit('tool_loop:repeat_breaker', { name: tc.name, key: callKey });
-      return {
-        name: tc.name,
-        output: isEditTool
-          ? `Loop detected: ${tc.name} has been invoked ${repeatLimit} times in a row against the same target (${pathish ?? 'identical params'}) without progress. This usually means the last write landed malformed — most often an unescaped \`"\` inside the JSON content string truncated the file. STOP retrying. Either (a) produce a final answer that explains the issue to the user, or (b) break the content into smaller edits. Do not call ${tc.name} with these params again.`
-          : `Loop detected: ${tc.name} has been invoked ${repeatLimit} times in a row with identical parameters (${pathish ?? 'same params'}). Repeating the same call returns the same result. Use what you already have, change the parameters (a different offset/limit, pattern or path), or answer the user with what is known.`,
-        isError: true
-      };
-    }
     let tool = registry.get(tc.name);
     // Name the model actually reached for stays `tc.name`; `resolvedName` is
     // what we run and report the result under (they differ only on an
@@ -161,6 +112,25 @@ export function createToolDispatcher(deps: ToolDispatchDeps): (tc: ParsedToolCal
         emit('tool_loop:tool_name_autocorrected', { from: tc.name, to: resolvedName });
       }
     }
+    const polling = isObservationPoll(resolvedName, tc.params);
+    const mutation = !polling && resolvedName !== 'todo_write' && (MUTATING_FILE_TOOLS.has(resolvedName) || tool?.risk?.readOnly === false);
+    const key = progressLedger.key(resolvedName, tc.params);
+    const finish = (result: ToolDispatchResult, outcome: 'success' | 'error' | 'denied' | 'repeat'): ToolDispatchResult => ({
+      ...result,
+      progress: progressLedger.record(key, mutation, outcome, result.output, result.images)
+        && resolvedName !== 'todo_write',
+      polling
+    });
+    if (progressLedger.shouldBlock(key, mutation, resolvedName === 'todo_write')) {
+      // Never emit full keys: params can contain credentials or image bytes.
+      emit('tool_loop:repeat_breaker', { name: resolvedName });
+      return finish({
+        name: resolvedName,
+        output: 'Loop detected: this call repeats a completed mutation cycle, unchanged plan or exhausted failed action. It was not executed. Inspect the existing results and choose a materially different approach, or report what remains unresolved. Do not bypass a permission denial.',
+        isError: true,
+        repeatBlocked: true
+      }, 'repeat');
+    }
     if (!tool) {
       emit('tool_loop:tool_not_found', { name: tc.name });
       const wanted = tc.name.toLowerCase();
@@ -173,16 +143,16 @@ export function createToolDispatcher(deps: ToolDispatchDeps): (tc: ParsedToolCal
         .slice(0, 3);
       if (suggestions.length > 0) {
         const hint = ` Did you mean ${suggestions.map((s) => `"${s}"`).join(' or ')}? MCP tools must be called with their server prefix.`;
-        return { name: tc.name, output: `Error: tool "${tc.name}" is not registered.${hint}`, isError: true };
+        return finish({ name: tc.name, output: `Error: tool "${tc.name}" is not registered.${hint}`, isError: true }, 'error');
       }
       // Not an MCP bare name: point at the registered tool that does the job
       // (`edit_file` → `apply_edit`) instead of a dead end the model reads as
       // "this environment can't edit". See toolNameSuggest.ts.
-      return {
+      return finish({
         name: tc.name,
         output: unknownToolMessage(tc.name, registry.getAll().map((t) => t.name)),
         isError: true
-      };
+      }, 'error');
     }
     // Also surface the RAW tool_call block (first 400 chars) so
     // observers can diagnose parser-edge cases. When a param
@@ -214,7 +184,7 @@ export function createToolDispatcher(deps: ToolDispatchDeps): (tc: ParsedToolCal
     if (!gate.allow) {
       const reason = gate.reason ?? 'blocked by pre-execute guard';
       emit('tool_loop:tool_blocked', { name: resolvedName, reason });
-      return { name: resolvedName, output: `Blocked: ${reason}`, isError: true };
+      return finish({ name: resolvedName, output: `Blocked: ${reason}`, isError: true }, 'denied');
     }
     try {
       const result: ToolResult = await tool.execute(tc.params, ctx);
@@ -267,17 +237,17 @@ export function createToolDispatcher(deps: ToolDispatchDeps): (tc: ParsedToolCal
         ...(result.origin ? { origin: result.origin } : {}),
         ...(images ? { imageCount: images.length } : {})
       });
-      return {
+      return finish({
         name: resolvedName,
         output: result.output,
         isError: result.isError,
         ...(images ? { images } : {}),
         ...(result.origin ? { origin: result.origin } : {})
-      };
+      }, result.isError ? 'error' : 'success');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       emit('tool_loop:tool_error', { name: resolvedName, error: msg });
-      return { name: resolvedName, output: `Error executing tool "${resolvedName}": ${msg}`, isError: true };
+      return finish({ name: resolvedName, output: `Error executing tool "${resolvedName}": ${msg}`, isError: true }, 'error');
     }
   };
 }

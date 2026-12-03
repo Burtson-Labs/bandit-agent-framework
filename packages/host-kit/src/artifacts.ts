@@ -533,11 +533,14 @@ export async function archiveArtifact(opts: ArtifactManageOptions & { keyOrUrl: 
 export interface FetchedArtifact {
   key: string;
   contentType: string;
+  /** Original response bytes, including binary formats that cannot round-trip through text. */
+  bytes: Uint8Array;
+  /** UTF-8 text view retained for callers revising text documents. */
   content: string;
 }
 
 /** Fetch an existing artifact's current content (owner-auth) so the model can revise it.
- *  Returns the body as text — the artifacts you'd revise (HTML, markdown, text) are text. */
+ *  Keep the original bytes for downloads; text callers retain the UTF-8 content view. */
 export async function getArtifact(opts: ArtifactManageOptions & { keyOrUrl: string }): Promise<FetchedArtifact> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const base = opts.s3ApiBaseUrl.replace(/\/$/, '');
@@ -553,8 +556,9 @@ export async function getArtifact(opts: ArtifactManageOptions & { keyOrUrl: stri
     throw new Error(`could not fetch the Stash item: HTTP ${res.status}${detail ? ` — ${detail}` : ''}`);
   }
   const contentType = res.headers.get('content-type') ?? 'application/octet-stream';
-  const content = await res.text();
-  return { key, contentType, content };
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const content = new TextDecoder().decode(bytes);
+  return { key, contentType, bytes, content };
 }
 
 /** Overwrite an existing artifact's content IN PLACE (same key + URL) — the "revise this

@@ -21,6 +21,7 @@ import type { ToolExecutionContext, ChatFn, ToolLoopMessage } from './tool-types
 import type { ToolRegistry } from './tool-registry';
 import { parseToolCalls, hasToolCalls, buildToolResultsMessage, collectToolResultImages, looksLikeAttemptedToolCall, stripDanglingToolCallOpener, stripToolCallMarkup, stripReasoningChannels, stripToAnswerContent, hasFabricatedToolResult, applySecretRedactionIfEnabled, AUTOMATED_NUDGE_PREFIX } from './tool-use-parser';
 import { normalizeToolCallBatch } from './loop/toolCallNormalize';
+import { ToolProgressLedger } from './loop/toolProgress';
 import { createToolDispatcher } from './loop/singleToolExecute';
 import { resolveTurnGoal } from './loop/turnSetup';
 import { streamAndAggregate } from './loop/llmStream';
@@ -327,7 +328,7 @@ export interface ToolUseResult {
   iterations: number;
   /** All messages in the conversation including tool results. */
   messages: ToolLoopMessage[];
-  /** Whether the loop ended due to reaching maxIterations. */
+  /** Whether the loop ended at an iteration, tool or no-progress limit. */
   hitLimit: boolean;
   /** Whether the loop terminated because options.signal was aborted. */
   cancelled?: boolean;
@@ -401,11 +402,9 @@ export class ToolUseLoop {
     const CAP_EXTENSION_SIZE = 10;
     const MAX_CAP_EXTENSIONS = 2;
     let iterationCapExtensions = 0;
-    // Healthy-progress signal: track whether each of the last N iterations
-    // produced any tool calls. Rolling window of 5. Empty iterations
-    // (parse failures, prose-only responses) push `false`; productive
-    // iterations push `true`. Extension only fires when all 5 are true.
-    const recentIterationsHadTools: boolean[] = [];
+    // Extend only when each recent iteration actually produced a successful,
+    // changed tool result. Attempts, denials and unchanged polls do not count.
+    const recentIterationsMadeProgress: boolean[] = [];
     const RECENT_HEALTH_WINDOW = 5;
     const beforeToolExecute = effectiveOptions.beforeToolExecute ?? this.defaultBeforeToolExecute;
     const signal = effectiveOptions.signal;
@@ -607,13 +606,11 @@ export class ToolUseLoop {
     const recentNonToolResponses: string[] = [];
     const PROSE_LOOP_WINDOW = 2;  // look back this many iterations
     let proseLoopNudged = false;
-    // Track recent tool calls to detect a stuck model. The classic failure:
-    // the model writes a long JSON/TS file, its output gets truncated by an
-    // unescaped quote in the content, the write "succeeds" but lands corrupt,
-    // and the model immediately retries the same write hoping the problem
-    // was transient. Without a circuit breaker it will loop until maxIterations.
-    const recentCallKeys: string[] = [];
-    const REPEAT_LIMIT = 3;
+    const progressLedger = new ToolProgressLedger();
+    let consecutiveNoProgress = 0;
+    let progressCorrectionPending = false;
+    let progressCorrectionObserved = false;
+    const NO_PROGRESS_LIMIT = 6;
 
     // Track whether the model keeps emitting `todo_write` as its only tool
     // in consecutive iterations. The v1.5.40 "todo_store summary" nudge was
@@ -892,15 +889,16 @@ export class ToolUseLoop {
         // soft cap extension. Before forcing the wrap-up,
         // check whether the model is making clear progress. Extension
         // criteria: last RECENT_HEALTH_WINDOW iterations all produced
-        // tool calls (not empty, not todo-only), no loop-detection
+        // successful changed results (not empty, not todo-only), no loop-detection
         // nudges have fired this turn, and we're under the hard
         // ceiling. When all true, raise `max` by CAP_EXTENSION_SIZE
         // and let the loop continue. Up to MAX_CAP_EXTENSIONS, then
         // the wrap-up always fires no matter how healthy things look.
-        const fullWindow = recentIterationsHadTools.length === RECENT_HEALTH_WINDOW;
-        const allHealthy = fullWindow && recentIterationsHadTools.every(Boolean);
+        const fullWindow = recentIterationsMadeProgress.length === RECENT_HEALTH_WINDOW;
+        const allHealthy = fullWindow && recentIterationsMadeProgress.every(Boolean);
         const noNudges = !todoChurnNudged && !applyEditBatchNudged && !proseLoopNudged
-          && fakeToolResultRetries === 0 && parseRetries === 0;
+          && fakeToolResultRetries === 0 && parseRetries === 0
+          && !progressLedger.repeatObserved && !progressCorrectionObserved;
         const underCeiling = max + CAP_EXTENSION_SIZE <= hardCap;
         const canExtend = allHealthy && noNudges && underCeiling
           && iterationCapExtensions < MAX_CAP_EXTENSIONS;
@@ -2308,14 +2306,10 @@ export class ToolUseLoop {
       // row. Doesn't fire on mixed iterations (a read + 2 apply_edits
       // is normal investigative work).
       const applyEditOnly = toolCalls.length > 0 && toolCalls.every(t => t.name === 'apply_edit');
-      // feed the rolling health window so the iteration-cap
-      // extension below knows whether the model is making clear
-      // progress. We push true ONLY when this iteration produced
-      // tool calls AND wasn't purely a planning churn (todo-only).
-      // Empty iterations (parse failures, prose-only) push false.
-      recentIterationsHadTools.push(toolCalls.length > 0 && !todoOnly);
-      while (recentIterationsHadTools.length > RECENT_HEALTH_WINDOW) {
-        recentIterationsHadTools.shift();
+      // Start pessimistically; only executed outcomes below can mark progress.
+      recentIterationsMadeProgress.push(false);
+      while (recentIterationsMadeProgress.length > RECENT_HEALTH_WINDOW) {
+        recentIterationsMadeProgress.shift();
       }
       // Iterations that emitted NO tool calls (parse failure — model tried
       // to generate tool-call JSON that didn't round-trip) are neither
@@ -2435,8 +2429,7 @@ export class ToolUseLoop {
         ctx: this.ctx,
         beforeToolExecute,
         emit,
-        recentCallKeys,
-        repeatLimit: REPEAT_LIMIT,
+        progressLedger,
         filesReadThisTurn,
         filesWrittenThisTurn,
         isFileEditTool,
@@ -2458,6 +2451,15 @@ export class ToolUseLoop {
         signal,
         workspaceRoot: this.ctx.workspaceRoot
       });
+
+      const madeProgress = toolResults.some((result) => result.progress === true);
+      const repeatBlocked = toolResults.some((result) => result.repeatBlocked === true);
+      recentIterationsMadeProgress[recentIterationsMadeProgress.length - 1] = madeProgress && !toolResults.some((result) => result.isError);
+      const observingOnly = toolResults.length > 0 && toolResults.every((result) => result.polling && !result.isError);
+      // Watching a running job remains governed by the existing time/tool/turn
+      // limits. Unchanged polling must not earn extensions or trigger a forced
+      // alternative action while the legitimate operation is still running.
+      consecutiveNoProgress = madeProgress || observingOnly ? 0 : consecutiveNoProgress + 1;
 
       // Track whether ANY tool errored this iteration so the next
       // iteration's no-tool-call branch can fire the recovery nudge if
@@ -2546,6 +2548,41 @@ export class ToolUseLoop {
         try {
           effectiveOptions.onMessagesSnapshot(messages.filter((m) => m.role !== 'system'));
         } catch { /* snapshot is best-effort — a turn in progress is more important */ }
+      }
+
+      // Give a stuck model one corrective opportunity, then end honestly.
+      // This runs after the complete assistant/result pair is checkpointed;
+      // pending user steering and earlier work stay in the returned history.
+      if (signal?.aborted) {
+        emit('tool_loop:cancelled', { iteration: iterations, stage: 'post_tools' });
+        return buildCancelledResult(messages, iterations + 1);
+      }
+      if (repeatBlocked || consecutiveNoProgress >= NO_PROGRESS_LIMIT
+        || (progressCorrectionPending && !madeProgress && !observingOnly)) {
+        if (progressCorrectionPending) {
+          const finalResponse = 'I stopped this turn because tool actions kept repeating or failed to make progress after a recovery attempt. '
+            + 'The request is not complete. Completed tool results remain in this conversation. '
+            + `Successful file-edit calls this turn: ${editToolsInvoked}; this does not mean the changes were verified. `
+            + 'Review the last results and remaining work before continuing; permission denials still apply.';
+          messages.push({ role: 'assistant', content: finalResponse });
+          emit('tool_loop:no_progress_stop', { iteration: iterations, successfulEdits: editToolsInvoked });
+          if (effectiveOptions.onMessagesSnapshot) {
+            try { effectiveOptions.onMessagesSnapshot(messages.filter((m) => m.role !== 'system')); } catch { /* best effort */ }
+          }
+          return { finalResponse, messages, iterations: iterations + 1, hitLimit: true };
+        }
+        progressCorrectionPending = true;
+        progressCorrectionObserved = true;
+        emit('tool_loop:no_progress_nudge', { iteration: iterations, repeatBlocked });
+        messages.push({
+          role: 'user',
+          content: AUTOMATED_NUDGE_PREFIX + 'The recent tool outcomes show a repeated action or no progress. '
+            + 'You have one recovery opportunity: inspect the existing results and take a materially different useful step, '
+            + 'or give an honest summary of completed and unresolved work. Do not replay the mutation cycle, '
+            + 'claim completion without evidence, or bypass denied actions.'
+        });
+      } else if (madeProgress) {
+        progressCorrectionPending = false;
       }
 
       // Fired-and-forgotten guard. The model just spawned ≥2 background

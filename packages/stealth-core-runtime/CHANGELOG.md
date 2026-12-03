@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.5
+
+- Describe the model that answered only from observed routing facts. A selected alias or a local endpoint does not establish the underlying model or the billed cost.
+- Include the updated core safeguards against repeated failed calls and edit cycles.
+
 ## 1.5.4
 
 - Expose the model that actually answered a hosted request, separately from its selected routing alias.

@@ -40,6 +40,12 @@ const report = await runtime.report();
 
 The host wires up streaming + auth on the provider; the loop owns iteration, retry/fallback, compaction, output-budget serialization, and the detector contract.
 
+Tool progress is based on completed outcomes. A per-turn ledger retains the last 24 calls with full, canonically ordered parameters. Two repetitions of a mutation sequence (up to six distinct steps) block the next repetition, including alternating edits whose outputs keep changing. Distinct intervening mutations break that pattern. Failed or denied calls get at most three actual attempts with the same parameters; permission checks still apply to every execution.
+
+The ledger is bounded by entry count, not total bytes: parameter keys and text results remain exact. Screenshot comparisons retain only full-content fingerprints, so the guard does not keep old image bytes alive after history compaction. These fingerprints are progress hints, not security or identity checks.
+
+Repeated reads remain available so changed results can supply new evidence. Known task/status polling and bounded watches remain governed by the existing tool, time and iteration limits. Unchanged results, denied/failed actions and plan-only updates cannot earn an iteration extension. A detected repeat or six non-poll rounds without progress allows one corrective step; continued failure stops with an explicitly incomplete response and retains the completed message/result pairs through the host's checkpoint hook.
+
 ### Typical pairings
 
 | You need | Add |
@@ -85,6 +91,7 @@ The suite is split across **synthetic contract tests** (one file per detector cl
 | Hallucinated `<tool_result>` recovery | [test/hallucinationDetectors.test.ts](test/hallucinationDetectors.test.ts) |
 | Subagent coordination (fired-and-forgotten) | [test/subagentCoordinationDetectors.test.ts](test/subagentCoordinationDetectors.test.ts) |
 | Tool execution edge cases (dedup, cap, repeat-breaker, not-found, error, todo-progress) | [test/toolExecutionDetectors.test.ts](test/toolExecutionDetectors.test.ts) |
+| Outcome-based progress, exact/alternating mutation cycles, bounded recovery and permission-safe retries | [test/toolProgress.test.ts](test/toolProgress.test.ts) |
 | Cancellation contract | [test/cancellationContract.test.ts](test/cancellationContract.test.ts) |
 | Compaction + goal-anchor contract | [test/compactionContract.test.ts](test/compactionContract.test.ts) |
 | Real-trace replay | [test/turnReplay.test.ts](test/turnReplay.test.ts) |
