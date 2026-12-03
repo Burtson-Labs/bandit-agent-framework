@@ -63,11 +63,11 @@ export function buildGetArtifactTool(opts: {
           const outDir = path.join(root, '.bandit', 'artifacts');
           await fs.promises.mkdir(outDir, { recursive: true });
           const outPath = path.join(outDir, name);
-          await fs.promises.writeFile(outPath, fetched.content, 'latin1');
+          await fs.promises.writeFile(outPath, fetched.bytes);
           const rel = path.relative(root, outPath);
           return {
             output:
-              `This Stash item is BINARY (${fetched.contentType}, ${fetched.content.length} bytes) — saved a copy to "${rel}". ` +
+              `This Stash item is BINARY (${fetched.contentType}, ${fetched.bytes.byteLength} bytes) — saved a copy to "${rel}". ` +
               `It cannot be edited with apply_edit/replace_range. To revise it, regenerate it from its SOURCE and call update_artifact with url "${target}" and the new file:\n` +
               `- A PDF: find or rebuild the HTML it was rendered from (look next to it: .html/.md with the same name, a generate_* script, or a previous Stash item whose HTML you can fetch with get_artifact), edit THAT, then render_pdf → preview_pdf → update_artifact.\n` +
               `- To make it look like ANOTHER Stash item or document: fetch that reference's HTML with get_artifact (or read its source file) and reuse its <head>, CSS and page structure wholesale, replacing only the content. Do not rebuild from plain text — that discards the design the user is asking for.\n` +
