@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.112
+
+- Plan close-out wording: only items that are part of the current request are to be finished before the plan update; others just get their status recorded (hosts that keep unfinished items across turns no longer invite scope creep). `getPlanItems` returning an empty list skips the check, for plan-only modes.
+
 ## 1.6.111
 
 - Plan close-out: new `getPlanItems` loop option so hosts whose `todo_write` merges partial updates into a stored list (the Bandit CLI's session store) report the real plan. The close-out still only runs on turns that called `todo_write`. JSON-shaped string entries (`'{"content":…,"status":…}'`) are read as objects.

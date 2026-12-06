@@ -253,7 +253,8 @@ export interface ToolUseLoopOptions {
    * replacing it; without it the loop reads the plan from the last
    * `todo_write` call's `items`. The close-out only runs on turns that
    * called `todo_write`, so a plan carried over from an earlier turn
-   * never triggers it on its own.
+   * never triggers it on its own. Return an empty list to skip the check
+   * (a plan-only mode, where open items are the expected ending).
    */
   getPlanItems?: () => ReadonlyArray<{ content: string; status?: string }> | null | undefined;
   /**

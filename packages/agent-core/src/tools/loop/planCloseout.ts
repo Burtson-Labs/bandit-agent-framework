@@ -17,6 +17,9 @@
  * never marks anything done on the model's behalf: only the model knows
  * which steps it finished. If the model ignores the request, hosts show
  * the plan as stopped rather than in progress.
+ *
+ * Hosts return an empty list from `getPlanItems` to skip the check, e.g.
+ * in a plan-only mode where an all-pending plan is the expected ending.
  */
 import { AUTOMATED_NUDGE_PREFIX } from '../tool-use-parser';
 
@@ -106,7 +109,7 @@ export function buildPlanCloseoutNudge(items: readonly PlanItem[]): string {
     `You are ending the turn, but your plan still shows ${done}/${items.length} done. Open items:\n${list}${more}\n\n` +
     'Call `todo_write` once now with the full list and each item\'s true status. Mark an item `completed` only if you actually finished it; ' +
     'leave unfinished items `pending` (or `failed` if you could not do them). Do not reword or reorder items. ' +
-    'If an open item still needs doing and you can do it now, do it first, then update the plan. ' +
+    'If an open item is part of what the user asked for in this turn and you can finish it now, do it first, then update the plan; otherwise just record its status. ' +
     'Your summary has already been shown to the user — after the plan update, do not repeat it; reply with one short line at most.'
   );
 }
