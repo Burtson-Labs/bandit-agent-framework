@@ -453,6 +453,15 @@ export function getModelCapabilities(modelId: string): ModelCapabilities {
   for (const candidate of candidateModelIds(modelId)) {
     for (const { prefix, caps } of BUILT_IN_PROFILES) {
       if (candidate.startsWith(prefix.toLowerCase())) {
+        // Vision is the one probed fact that may correct a built-in profile:
+        // Ollama reports `vision` in /api/show only when the model ships an
+        // image projector, so it is not a guess. Family profiles stay
+        // conservative (Kimi, Llama 3.2, a user-pulled VL tag under a text
+        // family prefix) and the probe lifts them. Everything else in the
+        // profile still beats the probe (see runtimeCapabilitiesCache).
+        if (!caps.supportsVision && discoveredVision(modelId)) {
+          return { ...caps, supportsVision: true };
+        }
         return caps;
       }
     }
@@ -462,6 +471,26 @@ export function getModelCapabilities(modelId: string): ModelCapabilities {
     if (cached) {return cached;}
   }
   return DEFAULT_CAPABILITIES;
+}
+
+function discoveredVision(modelId: string): boolean {
+  for (const candidate of candidateModelIds(modelId)) {
+    if (runtimeCapabilitiesCache.get(candidate)?.supportsVision) {return true;}
+  }
+  return false;
+}
+
+/**
+ * True only when the model is known not to accept images: a built-in
+ * profile, catalogue entry or probe says so. An unknown model (the
+ * conservative default profile) may be a custom vision endpoint, so it is
+ * not text-only. Direct providers refuse image requests for these models,
+ * and hosts use the same answer to leave tool screenshots out instead of
+ * failing the turn.
+ */
+export function isKnownTextOnlyModel(modelId: string): boolean {
+  const capabilities = getModelCapabilities(modelId);
+  return capabilities !== DEFAULT_CAPABILITIES && !capabilities.supportsVision;
 }
 
 /**

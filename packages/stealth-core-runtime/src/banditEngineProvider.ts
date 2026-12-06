@@ -4,7 +4,7 @@ import type {
   AIMessageContent,
   AIMessageContentPart
 } from './types/bandit';
-import { getModelCapabilities, resolveOllamaRuntimeOptions } from './runtime/modelCapabilities';
+import { isKnownTextOnlyModel, resolveOllamaRuntimeOptions } from './runtime/modelCapabilities';
 import { resolveToolHistoryMode, toOllamaToolHistory, toPartsToolHistory } from './toolHistory';
 import { ModelOutputLoopError, ModelThinkingBudgetError, OutputLoopDetector, resolveThinkingBudgetChars } from './outputLoopDetector';
 import {
@@ -219,10 +219,12 @@ function assertDirectModelAcceptsImages(request: AIChatRequest, model: string): 
   const hasImages = (request.images?.length ?? 0) > 0 || request.messages.some((message) =>
     Array.isArray(message.content) && message.content.some((part) => part?.type === 'image_url'));
   if (!hasImages) {return;}
-  const capabilities = getModelCapabilities(model);
   // Unknown/custom endpoints may support vision. Reject only an actual known
   // profile or discovered capability, not the conservative default profile.
-  if (capabilities !== getModelCapabilities('') && !capabilities.supportsVision) {
+  // Hosts strip tool-generated screenshots for these models before the
+  // request (isKnownTextOnlyModel), so what reaches here is an image the
+  // user attached.
+  if (isKnownTextOnlyModel(model)) {
     throw new Error('The selected direct model does not support images. Choose a vision-capable model or a Bandit route with image handoff.');
   }
 }
