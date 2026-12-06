@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ToolRegistry, ToolUseLoop, type AgentTool } from '../src/index';
-import { createToolDispatcher } from '../src/tools/loop/singleToolExecute';
+import { createToolDispatcher, describeToolCall } from '../src/tools/loop/singleToolExecute';
 import { canonicalToolValue, isObservationPoll, ToolProgressLedger } from '../src/tools/loop/toolProgress';
 import { normalizeToolCallBatch } from '../src/tools/loop/toolCallNormalize';
 import { buildEmitRecorder, buildMockChat, testCtx } from './_helpers';
@@ -56,7 +56,7 @@ describe('bounded tool outcome ledger', () => {
     }
     expect((await dispatch(call('append_record', { text: 'A' }))).repeatBlocked).toBe(true);
     expect(execute).toHaveBeenCalledTimes(4);
-    expect(events.filter((event) => event.type === 'tool_loop:repeat_breaker')[0].payload).toEqual({ name: 'append_record' });
+    expect(events.filter((event) => event.type === 'tool_loop:repeat_breaker')[0].payload).toEqual({ name: 'append_record', reason: 'cycle' });
   });
 
   it('allows git add repeated between distinct progressing mutations', async () => {
@@ -138,6 +138,126 @@ describe('bounded tool outcome ledger', () => {
     expect((await dispatch(call('write_file'))).repeatBlocked).toBe(true);
     expect(beforeToolExecute).toHaveBeenCalledTimes(3);
     expect(execute).not.toHaveBeenCalled();
+  });
+});
+
+describe('identical consecutive repeats (HF-006)', () => {
+  it('reports the second identical repeat of a successful run_command by name, then refuses the next unrun', async () => {
+    const execute = vi.fn(async () => ({ output: '' }));
+    const { dispatch, events } = dispatcher([tool('run_command', execute)]);
+    const gitAdd = call('run_command', { cmd: 'git', args: '["add","a.txt"]' });
+    expect((await dispatch(gitAdd)).repeatBlocked).toBeUndefined();
+    expect((await dispatch(gitAdd)).repeatBlocked).toBeUndefined();
+    const third = await dispatch(gitAdd);
+    expect(third.repeatBlocked).toBe(true);
+    expect(third.isError).toBeFalsy();
+    expect(third.repeatedCall).toBe('run_command `git add a.txt`');
+    expect(third.output).toContain('run_command `git add a.txt` has now returned this same result 3 times in a row');
+    expect(execute).toHaveBeenCalledTimes(3);
+    const fourth = await dispatch(gitAdd);
+    expect(fourth.repeatBlocked).toBe(true);
+    expect(fourth.isError).toBe(true);
+    expect(fourth.output).toContain('so it was not run again');
+    // Replays after the refusal stay refused.
+    expect((await dispatch(gitAdd)).repeatBlocked).toBe(true);
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect(events.filter((event) => event.type === 'tool_loop:repeat_breaker').map((event) => event.payload))
+      .toEqual([1, 2, 3].map(() => ({ name: 'run_command', reason: 'identical' })));
+  });
+
+  it('applies to read-only tools too, unless the content changed outside the agent', async () => {
+    let output = 'same content';
+    const execute = vi.fn(async () => ({ output }));
+    const { dispatch } = dispatcher([tool('read_file', execute)]);
+    const read = call('read_file', { path: 'a.ts' });
+    await dispatch(read);
+    await dispatch(read);
+    output = 'edited by the user';
+    expect((await dispatch(read)).repeatBlocked).toBeUndefined();
+    await dispatch(read);
+    expect((await dispatch(read)).repeatedCall).toBe('read_file `a.ts`');
+    expect(execute).toHaveBeenCalledTimes(5);
+  });
+
+  it('allows a re-run after a file changed in between', async () => {
+    const run = vi.fn(async () => ({ output: 'tests passed' }));
+    const { dispatch } = dispatcher([tool('run_command', run), tool('write_file', async () => ({ output: 'saved' }))]);
+    const test = call('run_command', { cmd: 'npm', args: 'test' });
+    for (const c of [test, test, call('write_file', { path: 'a.ts', content: 'fix' }), test, test]) {
+      expect((await dispatch(c)).repeatBlocked).toBeUndefined();
+    }
+    expect(run).toHaveBeenCalledTimes(4);
+  });
+
+  it('allows polling commands whose output keeps changing', async () => {
+    let n = 0;
+    const execute = vi.fn(async () => ({ output: `ready ${++n}/5` }));
+    const { dispatch } = dispatcher([tool('run_command', execute)]);
+    const poll = call('run_command', { cmd: 'curl', args: '-s http://localhost:3000/health' });
+    for (let i = 0; i < 5; i++) {expect((await dispatch(poll)).repeatBlocked).toBeUndefined();}
+    expect(execute).toHaveBeenCalledTimes(5);
+  });
+
+  it('keeps known status polls with unchanged output available', async () => {
+    const execute = vi.fn(async () => ({ output: 'in_progress' }));
+    const { dispatch } = dispatcher([tool('run_command', execute)]);
+    for (let i = 0; i < 5; i++) {
+      expect((await dispatch(call('run_command', { cmd: 'gh', args: 'run view 42' }))).repeatBlocked).toBeUndefined();
+    }
+    expect(execute).toHaveBeenCalledTimes(5);
+  });
+
+  it('does not count failures here: transient retries keep the three-failure rule', async () => {
+    let count = 0;
+    const execute = vi.fn(async () => ({ output: 'network error', isError: ++count < 3 }));
+    const { dispatch } = dispatcher([tool('run_command', execute)]);
+    for (let i = 0; i < 4; i++) {
+      expect((await dispatch(call('run_command', { cmd: 'npm', args: 'install' }))).repeatBlocked).toBeUndefined();
+    }
+    expect(execute).toHaveBeenCalledTimes(4);
+  });
+
+  it('describes calls without leaking secrets or breaking the inline code span', () => {
+    expect(describeToolCall('run_command', { cmd: 'git', args: ['add', 'a.txt'] })).toBe('run_command `git add a.txt`');
+    expect(describeToolCall('run_command', { cmd: 'echo', args: 'a`b' })).toBe("run_command `echo a'b`");
+    expect(describeToolCall('todo_write', {})).toBe('todo_write');
+    expect(describeToolCall('run_command', { cmd: 'x'.repeat(300) }).length).toBeLessThan(140);
+  });
+});
+
+describe('HF-006 repro: same narration plus the same successful git add', () => {
+  it('stops after two repeats, names the call in the nudge and ends the turn honestly', async () => {
+    const registry = new ToolRegistry();
+    const execute = vi.fn(async () => ({ output: '' }));
+    registry.register(tool('run_command', execute));
+    const narration = 'All four of those are already captured. Now finishing the web chart push.';
+    const { chat, recorder } = buildMockChat(() => `${narration}\n${markup('run_command', { cmd: 'git', args: '["add","a.txt"]' })}`);
+    const { events, emit } = buildEmitRecorder();
+    const result = await new ToolUseLoop(registry, testCtx, { maxIterations: 20, emitEvent: emit }).run('stage a.txt', chat);
+    // Before the fix: 8 identical runs, stopped only by the 6-step no-progress limit.
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect(recorder.callCount).toBe(4);
+    expect(result.hitLimit).toBe(true);
+    expect(result.finalResponse).toContain('request is not complete');
+    expect(events.filter((event) => event.type === 'tool_loop:repeat_breaker')).toHaveLength(2);
+    expect(events.filter((event) => event.type === 'tool_loop:no_progress_nudge')).toHaveLength(1);
+    const nudges = result.messages.filter((message) => message.role === 'user' && message.content.includes('recovery opportunity'));
+    expect(nudges).toHaveLength(1);
+    expect(nudges[0].content).toContain('You sent run_command `git add a.txt` again with nothing changed');
+  });
+
+  it('lets the model finish once it moves on after the nudge', async () => {
+    const registry = new ToolRegistry();
+    const execute = vi.fn(async () => ({ output: '' }));
+    registry.register(tool('run_command', execute));
+    const { chat } = buildMockChat((turn) => turn <= 3
+      ? `Staging.\n${markup('run_command', { cmd: 'git', args: 'add a.txt' })}` : 'a.txt is staged.');
+    const { events, emit } = buildEmitRecorder();
+    const result = await new ToolUseLoop(registry, testCtx, { maxIterations: 20, emitEvent: emit }).run('stage a.txt', chat);
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect(result.hitLimit).toBe(false);
+    expect(result.finalResponse).toContain('a.txt is staged.');
+    expect(events.some((event) => event.type === 'tool_loop:no_progress_stop')).toBe(false);
   });
 });
 

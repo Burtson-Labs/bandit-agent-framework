@@ -2655,9 +2655,17 @@ export class ToolUseLoop {
         progressCorrectionPending = true;
         progressCorrectionObserved = true;
         emit('tool_loop:no_progress_nudge', { iteration: iterations, repeatBlocked });
+        // Name the call that kept repeating: a generic "repeated action"
+        // let models re-send the same narration and call (HF-006).
+        const repeatedCalls = [...new Set(toolResults
+          .map((result) => result.repeatedCall)
+          .filter((label): label is string => typeof label === 'string' && label.length > 0))];
+        const repeatedNote = repeatedCalls.length > 0
+          ? `You sent ${repeatedCalls.join(' and ')} again with nothing changed since it last ran; its earlier result is already above, so it was not run again. `
+          : '';
         messages.push({
           role: 'user',
-          content: AUTOMATED_NUDGE_PREFIX + 'The recent tool outcomes show a repeated action or no progress. '
+          content: AUTOMATED_NUDGE_PREFIX + repeatedNote + 'The recent tool outcomes show a repeated action or no progress. '
             + 'You have one recovery opportunity: inspect the existing results and take a materially different useful step, '
             + 'or give an honest summary of completed and unresolved work. Do not replay the mutation cycle, '
             + 'claim completion without evidence, or bypass denied actions.'

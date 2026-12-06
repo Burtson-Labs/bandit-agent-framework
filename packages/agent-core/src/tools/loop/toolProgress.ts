@@ -60,17 +60,27 @@ function imageFingerprint(image: string): string {
   return `${image.length}:${first >>> 0}:${second >>> 0}`;
 }
 
+/** Why the last `shouldBlock` call refused a call (null when it allowed it). */
+export type RepeatBlockReason = 'identical' | 'cycle' | 'failures' | 'plan';
+
+/** Identical repeats (same call, same successful result, nothing else in
+ * between) that trigger the repeat blocker. With 2, the third identical run is
+ * reported to the model as a repeat and a fourth is refused unrun. */
+export const IDENTICAL_REPEAT_LIMIT = 2;
+
 export class ToolProgressLedger {
   private readonly entries: Entry[] = [];
   private blockedCycleKeys = new Set<string>();
   private readonly window = 24;
   repeatObserved = false;
+  /** Reason for the most recent refusal from `shouldBlock`. */
+  lastBlockReason: RepeatBlockReason | null = null;
 
   key(name: string, params: unknown): string {
     return `${name}::${canonicalToolValue(params)}`;
   }
 
-  shouldBlock(key: string, mutation: boolean, planning = false): boolean {
+  shouldBlock(key: string, mutation: boolean, planning = false, polling = false): boolean {
     const matching = this.entries.filter((entry) => entry.key === key && entry.outcome !== 'repeat');
     // Three actual failed attempts leave room for transient recovery. A
     // denial never becomes permission, even if the tool output says otherwise.
@@ -94,8 +104,32 @@ export class ToolProgressLedger {
     }
     const lastTwo = this.entries.slice(-2);
     const planChurn = planning && lastTwo.length === 2 && lastTwo.every((entry) => entry.key === key && entry.outcome === 'success');
-    if (exhausted || cycle || planChurn) {this.repeatObserved = true;}
-    return exhausted || cycle || planChurn;
+    // An identical repeat was already reported (see identicalRun) and the
+    // model sent the same call again: refuse it without running it.
+    const identical = !planning && !polling && this.identicalRun(key);
+    this.lastBlockReason = identical ? 'identical' : cycle ? 'cycle' : exhausted ? 'failures' : planChurn ? 'plan' : null;
+    if (this.lastBlockReason) {this.repeatObserved = true;}
+    return this.lastBlockReason !== null;
+  }
+
+  /**
+   * True when the most recent executed calls are the same call run
+   * IDENTICAL_REPEAT_LIMIT + 1 times in a row, each succeeding with the same
+   * result. This covers calls that are not declared mutations (run_command
+   * has no risk declaration, so the cycle rule never saw a repeated
+   * successful `git add`; HF-006). Results are compared after running, so a
+   * re-run whose output changed (a file edited in between, by a tool or
+   * outside the agent, or a poll that moved) never matches; any other call in
+   * between breaks the run. Refused attempts are skipped so a replay after a
+   * refusal stays refused. Callers exclude polls and plan updates.
+   */
+  identicalRun(key: string): boolean {
+    const tail = this.entries.filter((entry) => entry.outcome !== 'repeat').slice(-(IDENTICAL_REPEAT_LIMIT + 1));
+    return tail.length === IDENTICAL_REPEAT_LIMIT + 1
+      && tail.every((entry) => entry.key === key && entry.outcome === 'success'
+        && entry.output === tail[0].output
+        && entry.imageFingerprints.length === tail[0].imageFingerprints.length
+        && entry.imageFingerprints.every((image, i) => image === tail[0].imageFingerprints[i]));
   }
 
   record(key: string, mutation: boolean, outcome: Outcome, output: string, images: readonly string[] = []): boolean {

@@ -317,7 +317,7 @@ describe('createToolDispatcher — reads at different ranges are progress', () =
     expect(emitted.find((e) => e.type === 'tool_loop:repeat_breaker')).toBeUndefined();
   });
 
-  it('allows repeated reads but does not count unchanged results as progress', async () => {
+  it('runs repeated reads, does not count unchanged results as progress, and reports a third identical result as a repeat', async () => {
     const tool = buildEditTool('read_file', async () => ({ output: 'lines' }));
     const reg = new ToolRegistry();
     reg.register(tool);
@@ -325,10 +325,13 @@ describe('createToolDispatcher — reads at different ranges are progress', () =
     const dispatch = createToolDispatcher(deps);
     const call = tc('read_file', { path: 'a.html', offset: '100', limit: '25' });
     await dispatch(call);
-    await dispatch(call);
+    const r2 = await dispatch(call);
+    expect(r2.progress).toBe(false);
+    expect(r2.output).toBe('lines');
     const r3 = await dispatch(call);
     expect(r3.isError).toBeFalsy();
     expect(r3.progress).toBe(false);
-    expect(r3.output).toBe('lines');
+    expect(r3.output.startsWith('lines\n\n[Loop detected: read_file `a.html`')).toBe(true);
+    expect(r3.repeatBlocked).toBe(true);
   });
 });

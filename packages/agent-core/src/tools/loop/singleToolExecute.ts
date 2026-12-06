@@ -30,7 +30,40 @@ import type { ToolRegistry } from '../tool-registry';
 import { applySecretRedactionIfEnabled } from '../tool-use-parser';
 import { unknownToolMessage } from './toolNameSuggest';
 import { MUTATING_FILE_TOOLS } from './parallelExecute';
-import { isObservationPoll, type ToolProgressLedger } from './toolProgress';
+import { IDENTICAL_REPEAT_LIMIT, isObservationPoll, type ToolProgressLedger } from './toolProgress';
+
+/**
+ * Short, redacted label for a call, for messages the model reads ("you
+ * already ran run_command `git add a.txt`"). Never used for events: those
+ * carry only the tool name.
+ */
+export function describeToolCall(name: string, params: Record<string, unknown>): string {
+  const text = (value: unknown): string => {
+    if (Array.isArray(value)) {return value.map((item) => String(item)).join(' ');}
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (trimmed.startsWith('[')) {
+        try {
+          const parsed: unknown = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) {return parsed.map((item) => String(item)).join(' ');}
+        } catch { /* plain text */ }
+      }
+      return trimmed;
+    }
+    return value === undefined || value === null ? '' : String(value);
+  };
+  let target: string;
+  if (name === 'run_command' || name === 'watch_command') {
+    target = [text(params.cmd ?? params.command), text(params.args)].filter(Boolean).join(' ');
+  } else {
+    target = text(params.path ?? params.pattern ?? params.query ?? params.url ?? params.cmd ?? params.command ?? '');
+  }
+  target = target.replace(/\s+/g, ' ').trim();
+  if (target.length > 120) {target = `${target.slice(0, 117)}…`;}
+  target = applySecretRedactionIfEnabled(target).replace(/`/g, "'");
+  return target ? `${name} \`${target}\`` : name;
+}
+
 
 export type DispatchEmit = (type: string, payload?: unknown) => void;
 export type BeforeToolExecuteFn = (
@@ -63,6 +96,9 @@ export type ToolDispatchResult = {
   /** Evidence for loop control; never inferred from output prose. */
   progress?: boolean;
   repeatBlocked?: boolean;
+  /** Set with repeatBlocked when the refusal was for an identical repeat:
+   * the redacted label of the call (see describeToolCall). */
+  repeatedCall?: string;
   polling?: boolean;
   /** Carried through from ToolResult: pictures for the results message. */
   images?: string[];
@@ -115,15 +151,44 @@ export function createToolDispatcher(deps: ToolDispatchDeps): (tc: ParsedToolCal
     const polling = isObservationPoll(resolvedName, tc.params);
     const mutation = !polling && resolvedName !== 'todo_write' && (MUTATING_FILE_TOOLS.has(resolvedName) || tool?.risk?.readOnly === false);
     const key = progressLedger.key(resolvedName, tc.params);
-    const finish = (result: ToolDispatchResult, outcome: 'success' | 'error' | 'denied' | 'repeat'): ToolDispatchResult => ({
-      ...result,
-      progress: progressLedger.record(key, mutation, outcome, result.output, result.images)
-        && resolvedName !== 'todo_write',
-      polling
-    });
-    if (progressLedger.shouldBlock(key, mutation, resolvedName === 'todo_write')) {
+    const finish = (result: ToolDispatchResult, outcome: 'success' | 'error' | 'denied' | 'repeat'): ToolDispatchResult => {
+      const progress = progressLedger.record(key, mutation, outcome, result.output, result.images)
+        && resolvedName !== 'todo_write';
+      // Ran again and came back identical to the last runs of the same call
+      // (HF-006): keep the real result, but report the repeat by name so the
+      // loop's recovery step fires now rather than after the no-progress limit.
+      if (outcome === 'success' && !polling && resolvedName !== 'todo_write' && progressLedger.identicalRun(key)) {
+        progressLedger.repeatObserved = true;
+        emit('tool_loop:repeat_breaker', { name: resolvedName, reason: 'identical' });
+        const label = describeToolCall(resolvedName, tc.params);
+        return {
+          ...result,
+          output: `${result.output}${result.output ? '\n\n' : ''}[Loop detected: ${label} has now returned this same result ${IDENTICAL_REPEAT_LIMIT + 1} times in a row with nothing else in between. `
+            + 'Running it again will not change anything; if it succeeded, that step is done. Do not send this call again. '
+            + 'Take the next different step, or answer with what is known.]',
+          repeatBlocked: true,
+          repeatedCall: label,
+          progress,
+          polling
+        };
+      }
+      return { ...result, progress, polling };
+    };
+    if (progressLedger.shouldBlock(key, mutation, resolvedName === 'todo_write', polling)) {
       // Never emit full keys: params can contain credentials or image bytes.
-      emit('tool_loop:repeat_breaker', { name: resolvedName });
+      emit('tool_loop:repeat_breaker', { name: resolvedName, reason: progressLedger.lastBlockReason });
+      if (progressLedger.lastBlockReason === 'identical') {
+        const label = describeToolCall(resolvedName, tc.params);
+        return finish({
+          name: resolvedName,
+          output: `Loop detected: ${label} already returned the same result ${IDENTICAL_REPEAT_LIMIT + 1} times in a row, so it was not run again. `
+            + 'Its earlier result above still stands (if it succeeded, that step is done). Do not send this call again. '
+            + 'Take the next different step, or answer with what is known.',
+          isError: true,
+          repeatBlocked: true,
+          repeatedCall: label
+        }, 'repeat');
+      }
       return finish({
         name: resolvedName,
         output: 'Loop detected: this call repeats a completed mutation cycle, unchanged plan or exhausted failed action. It was not executed. Inspect the existing results and choose a materially different approach, or report what remains unresolved. Do not bypass a permission denial.',
