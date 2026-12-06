@@ -357,7 +357,7 @@ const writeFileTool: AgentTool = {
       const lineCount = toWrite.split('\n').length;
       // Same "don't restate" footer as apply_edit — same Qwen failure
       // mode applies here when the model overwrites an entire file.
-      const baseMessage = `Wrote ${lineCount} lines to ${relPath}. File saved. Do not restate the file contents — the user can see the diff. Move on to the next pending task or reply with a brief summary if the work is complete.`;
+      const baseMessage = `Wrote ${lineCount} lines to ${relPath}. File saved. Do not restate the file contents — the user can see the diff. Move on to the next pending task. If the work is complete and you have a plan, mark its finished items completed with todo_write before you reply with a brief summary.`;
       const validationWarning = validatePostWrite(absPath, toWrite);
       const postEditCheck = await runPostEditTypeCheck(absPath, ctx).catch(() => ({ newErrorCount: 0, warning: undefined as string | undefined }));
       const headerNote = existing !== undefined ? headerCommentRemovedNote(existing, toWrite, relPath) : undefined;
@@ -417,7 +417,7 @@ const deleteFileTool: AgentTool = {
     // Same anti-restate footer pattern as write_file/apply_edit. The
     // model has a tendency to narrate what was deleted; the diff
     // already shows it.
-    const baseMessage = `Deleted ${relPath}. Do not restate the deletion — the user can see it in the diff. Move on to the next pending task or reply with a brief summary if the work is complete.`;
+    const baseMessage = `Deleted ${relPath}. Do not restate the deletion — the user can see it in the diff. Move on to the next pending task. If the work is complete and you have a plan, mark its finished items completed with todo_write before you reply with a brief summary.`;
     // Post-delete project-level type check. Deleting a TS file can
     // break imports across the codebase — caller can be a dozen files
     // that reach into the deleted module's exports. Mirrors the
@@ -850,7 +850,7 @@ const applyEditTool: AgentTool = {
     // turn. on S3Api: a 9-iteration run with 5
     // apply_edits each followed by a full read_file pushed the LLM
     // call to 38s+ and eventually tripped a 504.
-    const baseMessage = `Replaced ${matches} in ${relPath} (${deltaLabel}). File saved. Do not restate the file contents — the user can see the diff. Do not re-read this file just to make another edit — you already have the structure in context. Move on to the next pending task or reply with a brief summary if the work is complete.`;
+    const baseMessage = `Replaced ${matches} in ${relPath} (${deltaLabel}). File saved. Do not restate the file contents — the user can see the diff. Do not re-read this file just to make another edit — you already have the structure in context. Move on to the next pending task. If the work is complete and you have a plan, mark its finished items completed with todo_write before you reply with a brief summary.`;
     const postEditCheck = await runPostEditTypeCheck(absPath, ctx).catch(() => ({ newErrorCount: 0, warning: undefined as string | undefined }));
     const headerNote = headerCommentRemovedNote(before, after, relPath);
     const trailers = [escapeNote, headerNote, validationWarning, postEditCheck.warning].filter(Boolean).join('\n\n');
@@ -1600,7 +1600,7 @@ const applyPatchTool: AgentTool = {
       ? `Deleted (blanked — host does not support hard delete; run \`rm ${p.note.slice('Deleted: '.length)}\` via run_command to remove the empty file): ${p.note.slice('Deleted: '.length)}`
       : p.note));
     return {
-      output: `Patch applied successfully (${actions.length} action${actions.length === 1 ? '' : 's'}). Do not restate the changes — the user can see the diff. Move on to the next pending task or summarize briefly if done.\n\n${results.join('\n')}`,
+      output: `Patch applied successfully (${actions.length} action${actions.length === 1 ? '' : 's'}). Do not restate the changes — the user can see the diff. Move on to the next pending task. If done and you have a plan, mark its finished items completed with todo_write before you summarize briefly.\n\n${results.join('\n')}`,
       isError: false
     };
   }

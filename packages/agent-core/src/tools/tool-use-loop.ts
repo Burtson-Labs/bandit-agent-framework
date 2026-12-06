@@ -34,6 +34,7 @@ import { parseRenameGoal, renameLeftoverHits, escapeRegExp } from './loop/rename
 import { detectFalseToolAbsence, buildToolAvailabilityNudge } from './toolAvailabilityDetector';
 import { isAuthRecoveryGuidance } from '../mcp/authFailure';
 import { answerAcknowledgesToolError } from './loop/toolErrorAcknowledged';
+import { parsePlanItems, openPlanItems, buildPlanCloseoutNudge, type PlanItem } from './loop/planCloseout';
 import {
   sleep,
   isRetryableLlmError,
@@ -660,6 +661,17 @@ export class ToolUseLoop {
     const TODO_PROGRESS_STALE_DELTA = 3;
     const TODO_PROGRESS_EDIT_THRESHOLD = 2;
 
+    // Plan close-out (loop/planCloseout.ts). The last plan the model
+    // wrote this turn; when it tries to end the turn with items still
+    // open, it is asked once — any model, native tools or not — to send
+    // the plan's true status. `planCloseoutSummary` holds the answer it
+    // was about to give: if the model then only updates the plan, that
+    // answer stays the turn's final response instead of the one-line
+    // acknowledgement that follows the update.
+    let currentPlan: PlanItem[] | null = null;
+    let planCloseoutNudged = false;
+    let planCloseoutSummary: string | null = null;
+
     // Track file paths the user referenced in the prompt or any prior tool
     // call. If the model ends the turn with a large fenced code block and
     // has NOT emitted any file-edit tool call, AND one of these
@@ -1233,6 +1245,21 @@ export class ToolUseLoop {
       // Placed BEFORE the per-detector branches so the cap takes
       // precedence — detectors can still nudge once each below this
       // line, but once we've hit the cap they don't run.
+      // Plan close-out follow-through. The model was asked to update its
+      // plan after giving its answer; once it stops calling tools (having
+      // done nothing but `todo_write` since), the turn ends with the
+      // answer it already gave. Its acknowledgement stays in history.
+      if (planCloseoutSummary !== null && !hasToolCalls(response)) {
+        const ack = response.trim();
+        if (ack) {messages.push({ role: 'assistant', content: response });}
+        emit('tool_loop:plan_closeout_result', {
+          iteration: iterations,
+          openItems: currentPlan ? openPlanItems(currentPlan).length : 0,
+          totalItems: currentPlan?.length ?? 0
+        });
+        return { finalResponse: planCloseoutSummary, iterations, messages, hitLimit };
+      }
+
       if (!hitLimit && !hasToolCalls(response)) {
         noToolCallAttemptsThisTurn++;
         if (noToolCallAttemptsThisTurn >= NO_TOOL_CALL_HARD_CAP) {
@@ -1751,6 +1778,10 @@ export class ToolUseLoop {
                 });
                 try {
                   const result = await todoTool.execute(syntheticCall.params, this.ctx);
+                  if (!result.isError) {
+                    const promoted = parsePlanItems(syntheticCall.params.items);
+                    if (promoted && promoted.length > 0) {currentPlan = promoted;}
+                  }
                   // redact outputSnippet and outputFull
                   // before emitting; the model-facing message below
                   // is also redacted via buildToolResultsMessage →
@@ -2283,6 +2314,30 @@ export class ToolUseLoop {
           }
         }
 
+        // Plan close-out (loop/planCloseout.ts): the answer is final, but
+        // the plan the user is looking at still has open items. Ask once
+        // for its true status. Never tick items here — only the model
+        // knows what it finished.
+        if (
+          !hitLimit
+          && !planCloseoutNudged
+          && !effectiveOptions.isSubagent
+          && currentPlan
+          && openPlanItems(currentPlan).length > 0
+          && this.registry.get('todo_write') !== undefined
+          && !awaitingBackgroundWork()
+        ) {
+          planCloseoutNudged = true;
+          planCloseoutSummary = finalResponse;
+          emit('tool_loop:plan_closeout_nudge', {
+            iteration: iterations,
+            openItems: openPlanItems(currentPlan).length,
+            totalItems: currentPlan.length
+          });
+          messages.push({ role: 'user', content: buildPlanCloseoutNudge(currentPlan) });
+          continue;
+        }
+
         return { finalResponse, iterations, messages, hitLimit };
       }
 
@@ -2628,6 +2683,23 @@ export class ToolUseLoop {
               '(c) call `check_task` once on a specific id only when its result is the literal next blocking input you need. ' +
               'Do not poll all tasks at once immediately after spawning — they have not started yet and the call returns "still running" for every one of them.'
           });
+        }
+      }
+
+      // Plan tracking for the close-out check: the last successful
+      // todo_write is the plan the host is showing. Any other tool after
+      // a close-out request means the model went back to work, so its
+      // earlier answer is no longer the turn's final word.
+      for (let t = 0; t < toolCalls.length; t++) {
+        const tc = toolCalls[t];
+        const res = toolResults[t];
+        if (tc.name === 'todo_write') {
+          if (res && !res.isError) {
+            const parsed = parsePlanItems(tc.params?.items);
+            if (parsed && parsed.length > 0) {currentPlan = parsed;}
+          }
+        } else if (planCloseoutSummary !== null) {
+          planCloseoutSummary = null;
         }
       }
 

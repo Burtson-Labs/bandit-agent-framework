@@ -821,6 +821,10 @@ const result = await runtime.execute();
 const report = await runtime.report();
 </code></pre>
 <p>The host wires up <a href="./glossary.html#streaming" class="glossary-link" title="Glossary">streaming</a> + auth on the provider; the loop owns iteration, retry/fallback, compaction, output-budget serialization, and the detector contract.</p>
+<p>Tool progress is based on completed outcomes. A per-turn ledger retains the last 24 calls with full, canonically ordered parameters. Two repetitions of a mutation sequence (up to six distinct steps) block the next repetition, including alternating edits whose outputs keep changing. Distinct intervening mutations break that pattern. Failed or denied calls get at most three actual attempts with the same parameters; permission checks still apply to every execution.</p>
+<p>The ledger is bounded by entry count, not total bytes: parameter keys and text results remain exact. Screenshot comparisons retain only full-content fingerprints, so the guard does not keep old image bytes alive after history compaction. These fingerprints are progress hints, not security or identity checks.</p>
+<p>When the model ends a turn while its last <code>todo_write</code> plan still has pending or in-progress items, the loop asks once for the plan’s true status before accepting the answer. It never marks items done itself; if the model only updates the plan, the answer it already gave remains the final response.</p>
+<p>Repeated reads remain available so changed results can supply new evidence. Known task/status polling and bounded watches remain governed by the existing tool, time and iteration limits. Unchanged results, denied/failed actions and plan-only updates cannot earn an iteration extension. A detected repeat or six non-poll rounds without progress allows one corrective step; continued failure stops with an explicitly incomplete response and retains the completed message/result pairs through the host’s checkpoint hook.</p>
 <h3>Typical pairings</h3>
 <table>
 <thead>
@@ -902,6 +906,10 @@ const report = await runtime.report();
 <td>Secret detection + <code>redactSecretsString</code> (used everywhere user/tool text is surfaced).</td>
 </tr>
 <tr>
+<td><code>src/learned-skills/</code></td>
+<td>Learned skills: <code>skills_search</code> / <code>skills_use</code> / <code>skills_suggest_update</code> tools over the gateway’s <code>/api/skills</code> (only when it reports skills enabled) and read-only <code>~/.bandit/skills/&lt;name&gt;/SKILL.md</code> folders; SKILL.md parse/serialize (agentskills.io / Hermes / Claude compatible); <code>createSkillOfferTracker</code> for the host’s “Save as a skill?” offer. Skills are data: wrapped as reference material, never executed, never change approval mode.</td>
+</tr>
+<tr>
 <td><code>src/telemetry/otlpExporter.ts</code></td>
 <td>Opt-in, SDK-less OTLP exporter (<code>TelemetryExporter</code>, <code>resolveTelemetryConfig</code>). Host-agnostic (Web Crypto + <code>fetch</code>); maps a turn to a trace + token/TTFT/duration metrics. Shared by the CLI and IDE host.</td>
 </tr>
@@ -948,8 +956,16 @@ const report = await runtime.report();
 <td><a href="https://github.com/Burtson-Labs/bandit-agent-framework/blob/main/packages/agent-core/test/subagentCoordinationDetectors.test.ts" target="_blank" rel="noopener noreferrer">test/subagentCoordinationDetectors.test.ts</a></td>
 </tr>
 <tr>
+<td>Plan close-out at turn end (<code>todo_write</code> items left open)</td>
+<td><a href="https://github.com/Burtson-Labs/bandit-agent-framework/blob/main/packages/agent-core/test/planCloseout.test.ts" target="_blank" rel="noopener noreferrer">test/planCloseout.test.ts</a></td>
+</tr>
+<tr>
 <td>Tool execution edge cases (dedup, cap, repeat-breaker, not-found, error, todo-progress)</td>
 <td><a href="https://github.com/Burtson-Labs/bandit-agent-framework/blob/main/packages/agent-core/test/toolExecutionDetectors.test.ts" target="_blank" rel="noopener noreferrer">test/toolExecutionDetectors.test.ts</a></td>
+</tr>
+<tr>
+<td>Outcome-based progress, exact/alternating mutation cycles, bounded recovery and permission-safe retries</td>
+<td><a href="https://github.com/Burtson-Labs/bandit-agent-framework/blob/main/packages/agent-core/test/toolProgress.test.ts" target="_blank" rel="noopener noreferrer">test/toolProgress.test.ts</a></td>
 </tr>
 <tr>
 <td>Cancellation contract</td>

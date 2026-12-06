@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.110
+
+- Plan close-out at turn end: when the model is about to finish with `todo_write` items still pending or in progress, the loop asks once for the plan's true status (any model, native tool calling or not). The harness never marks items done itself. The answer the model already gave stays the turn's final response unless the model goes back to real work. New events `tool_loop:plan_closeout_nudge` and `tool_loop:plan_closeout_result`.
+- Edit and write tool results now say to mark finished plan items with `todo_write` before the closing summary, rather than only "reply with a brief summary".
+
 ## 1.6.109
 
 - Stop repeated failed tool calls and alternating edit cycles after a bounded recovery attempt, with an honest incomplete result instead of repeatedly extending the run.
