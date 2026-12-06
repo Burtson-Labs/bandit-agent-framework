@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.111
+
+- Plan close-out: new `getPlanItems` loop option so hosts whose `todo_write` merges partial updates into a stored list (the Bandit CLI's session store) report the real plan. The close-out still only runs on turns that called `todo_write`. JSON-shaped string entries (`'{"content":…,"status":…}'`) are read as objects.
+
 ## 1.6.110
 
 - Plan close-out at turn end: when the model is about to finish with `todo_write` items still pending or in progress, the loop asks once for the plan's true status (any model, native tool calling or not). The harness never marks items done itself. The answer the model already gave stays the turn's final response unless the model goes back to real work. New events `tool_loop:plan_closeout_nudge` and `tool_loop:plan_closeout_result`.

@@ -85,6 +85,14 @@ describe('plan helpers', () => {
     expect(openPlanItems(items!).map((t) => t.content)).toEqual(['b', 'c']);
   });
 
+  it('reads JSON-shaped string entries as objects (providers that stringify nested values)', () => {
+    const items = parsePlanItems(['{"content":"a","status":"done"}', 'plain']);
+    expect(items).toEqual([
+      { content: 'a', status: 'done' },
+      { content: 'plain', status: 'pending' }
+    ]);
+  });
+
   it('returns null for a param that is not a plan', () => {
     expect(parsePlanItems('not json')).toBeNull();
     expect(parsePlanItems('{"a":1}')).toBeNull();
@@ -182,5 +190,55 @@ describe('plan close-out (tool_loop:plan_closeout_nudge)', () => {
     const last = JSON.parse(todo.items[todo.items.length - 1]);
     expect(last[3].status).toBe('pending');
     expect(result.finalResponse).toBe(NOTE);
+  });
+
+  it('uses the host plan when supplied (merge-style todo_write with a partial update)', async () => {
+    const stored = plan(['completed', 'in_progress', 'pending', 'pending']);
+    const registry = new ToolRegistry();
+    registry.register({
+      name: 'todo_write',
+      description: 'merge',
+      parameters: [{ name: 'items', description: 'JSON array.', required: true }],
+      async execute(): Promise<ToolResult> {
+        return { output: 'merged' };
+      }
+    });
+    let turn = 0;
+    const { chat } = buildMockChat(() => {
+      turn += 1;
+      // A partial update naming only the first item: on its own it would
+      // look like a fully closed plan.
+      if (turn === 1) return todoCall([{ content: STEPS[0], status: 'completed' }]);
+      return NOTE;
+    });
+    const { events, emit } = buildEmitRecorder();
+    const loop = new ToolUseLoop(registry, testCtx, {
+      emitEvent: emit,
+      maxIterations: 10,
+      getPlanItems: () => stored
+    });
+    await loop.run('do it', chat);
+    const nudges = events.filter((e) => e.type === 'tool_loop:plan_closeout_nudge');
+    expect(nudges).toHaveLength(1);
+    expect(nudges[0].payload).toMatchObject({ openItems: 3, totalItems: 4 });
+  });
+
+  it('does not fire for a plan carried over from an earlier turn that this turn never touched', async () => {
+    const registry = new ToolRegistry();
+    registry.register(buildTodoWriteTool({ items: [] }));
+    registry.register(buildReadFileTool({ paths: [] }));
+    let turn = 0;
+    const { chat } = buildMockChat(() => {
+      turn += 1;
+      return turn === 1 ? '<tool_call>{"name":"read_file","params":{"path":"a.ts"}}</tool_call>' : NOTE;
+    });
+    const { events, emit } = buildEmitRecorder();
+    const loop = new ToolUseLoop(registry, testCtx, {
+      emitEvent: emit,
+      maxIterations: 10,
+      getPlanItems: () => plan(['completed', 'pending', 'pending', 'pending'])
+    });
+    await loop.run('what does a.ts do?', chat);
+    expect(events.filter((e) => e.type === 'tool_loop:plan_closeout_nudge')).toHaveLength(0);
   });
 });

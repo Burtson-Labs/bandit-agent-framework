@@ -44,7 +44,7 @@ Tool progress is based on completed outcomes. A per-turn ledger retains the last
 
 The ledger is bounded by entry count, not total bytes: parameter keys and text results remain exact. Screenshot comparisons retain only full-content fingerprints, so the guard does not keep old image bytes alive after history compaction. These fingerprints are progress hints, not security or identity checks.
 
-When the model ends a turn while its last `todo_write` plan still has pending or in-progress items, the loop asks once for the plan's true status before accepting the answer. It never marks items done itself; if the model only updates the plan, the answer it already gave remains the final response.
+When the model ends a turn while its last `todo_write` plan still has pending or in-progress items, the loop asks once for the plan's true status before accepting the answer. It never marks items done itself; if the model only updates the plan, the answer it already gave remains the final response. Hosts whose `todo_write` merges partial updates into a stored list pass `getPlanItems` so the check reads the stored plan.
 
 Repeated reads remain available so changed results can supply new evidence. Known task/status polling and bounded watches remain governed by the existing tool, time and iteration limits. Unchanged results, denied/failed actions and plan-only updates cannot earn an iteration extension. A detected repeat or six non-poll rounds without progress allows one corrective step; continued failure stops with an explicitly incomplete response and retains the completed message/result pairs through the host's checkpoint hook.
 

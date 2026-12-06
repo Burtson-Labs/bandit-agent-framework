@@ -247,6 +247,16 @@ export interface ToolUseLoopOptions {
    */
   isAwaitingBackgroundWork?: (response: string) => boolean;
   /**
+   * The plan as the host stores it, for the turn-end plan close-out
+   * (loop/planCloseout.ts). Supply it when `todo_write` merges partial
+   * updates into a stored list (the CLI's session store) instead of
+   * replacing it; without it the loop reads the plan from the last
+   * `todo_write` call's `items`. The close-out only runs on turns that
+   * called `todo_write`, so a plan carried over from an earlier turn
+   * never triggers it on its own.
+   */
+  getPlanItems?: () => ReadonlyArray<{ content: string; status?: string }> | null | undefined;
+  /**
    * True when nobody is expected at the terminal (the host's auto /
    * dangerous permission mode). The ask-user nudge then tells the model to
    * choose the recommended option and keep working instead of turning a
@@ -669,6 +679,20 @@ export class ToolUseLoop {
     // answer stays the turn's final response instead of the one-line
     // acknowledgement that follows the update.
     let currentPlan: PlanItem[] | null = null;
+    const planForCloseout = (): PlanItem[] | null => {
+      if (!currentPlan) {return null;}
+      const hook = effectiveOptions.getPlanItems;
+      if (!hook) {return currentPlan;}
+      try {
+        const stored = hook();
+        if (!stored) {return currentPlan;}
+        return stored
+          .filter((t) => t && typeof t.content === 'string' && t.content.trim())
+          .map((t) => ({ content: t.content.trim(), status: String(t.status ?? 'pending').trim().toLowerCase() }));
+      } catch {
+        return currentPlan;
+      }
+    };
     let planCloseoutNudged = false;
     let planCloseoutSummary: string | null = null;
 
@@ -1252,10 +1276,11 @@ export class ToolUseLoop {
       if (planCloseoutSummary !== null && !hasToolCalls(response)) {
         const ack = response.trim();
         if (ack) {messages.push({ role: 'assistant', content: response });}
+        const closedOut = planForCloseout();
         emit('tool_loop:plan_closeout_result', {
           iteration: iterations,
-          openItems: currentPlan ? openPlanItems(currentPlan).length : 0,
-          totalItems: currentPlan?.length ?? 0
+          openItems: closedOut ? openPlanItems(closedOut).length : 0,
+          totalItems: closedOut?.length ?? 0
         });
         return { finalResponse: planCloseoutSummary, iterations, messages, hitLimit };
       }
@@ -2318,12 +2343,12 @@ export class ToolUseLoop {
         // the plan the user is looking at still has open items. Ask once
         // for its true status. Never tick items here — only the model
         // knows what it finished.
+        const planAtEnd = !hitLimit && !planCloseoutNudged && !effectiveOptions.isSubagent
+          ? planForCloseout()
+          : null;
         if (
-          !hitLimit
-          && !planCloseoutNudged
-          && !effectiveOptions.isSubagent
-          && currentPlan
-          && openPlanItems(currentPlan).length > 0
+          planAtEnd
+          && openPlanItems(planAtEnd).length > 0
           && this.registry.get('todo_write') !== undefined
           && !awaitingBackgroundWork()
         ) {
@@ -2331,10 +2356,10 @@ export class ToolUseLoop {
           planCloseoutSummary = finalResponse;
           emit('tool_loop:plan_closeout_nudge', {
             iteration: iterations,
-            openItems: openPlanItems(currentPlan).length,
-            totalItems: currentPlan.length
+            openItems: openPlanItems(planAtEnd).length,
+            totalItems: planAtEnd.length
           });
-          messages.push({ role: 'user', content: buildPlanCloseoutNudge(currentPlan) });
+          messages.push({ role: 'user', content: buildPlanCloseoutNudge(planAtEnd) });
           continue;
         }
 

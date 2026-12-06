@@ -51,12 +51,26 @@ export function parsePlanItems(raw: unknown): PlanItem[] | null {
   if (!Array.isArray(arr)) {return null;}
   const items: PlanItem[] = [];
   for (const entry of arr) {
-    if (typeof entry === 'string') {
-      if (entry.trim()) {items.push({ content: entry.trim(), status: 'pending' });}
+    let value: unknown = entry;
+    // Some providers stringify each nested object on the way in
+    // ('{"content":"x","status":"done"}'); read those as objects, as
+    // host-kit's TodoStore does, or they would count as open forever.
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+        try {
+          value = JSON.parse(trimmed);
+        } catch {
+          /* plain text item */
+        }
+      }
+    }
+    if (typeof value === 'string') {
+      if (value.trim()) {items.push({ content: value.trim(), status: 'pending' });}
       continue;
     }
-    if (entry && typeof entry === 'object') {
-      const o = entry as Record<string, unknown>;
+    if (value && typeof value === 'object') {
+      const o = value as Record<string, unknown>;
       const content = String(o.content ?? o.title ?? o.text ?? o.task ?? '').trim();
       if (!content) {continue;}
       items.push({ content, status: String(o.status ?? o.state ?? 'pending').trim().toLowerCase() });
