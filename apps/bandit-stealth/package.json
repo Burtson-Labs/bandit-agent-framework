@@ -818,7 +818,7 @@
     "@burtson-labs/host-kit": "workspace:*",
     "@burtson-labs/stealth-core-runtime": "workspace:*",
     "diff2html": "^3.4.52",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.1",
     "markdown-it": "^14.2.0",
     "typescript": "^5.3.3",
     "zod": "^4.6.6"
