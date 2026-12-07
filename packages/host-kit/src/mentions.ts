@@ -13,11 +13,58 @@
  * accept this; Bandit cloud forwards through to the gateway).
  */
 
-import * as fs from 'fs';
-import * as path from 'path';
-import { redactSecretsString } from '@burtson-labs/agent-core';
+import * as fs from "fs";
+import * as path from "path";
+import { redactSecretsString } from "@burtson-labs/agent-core";
 
-const MENTION_REGEX = /(?:^|\s)@([^\s@]+)/g;
+// A mention starts at the beginning of the input, after whitespace, or after
+// an opening bracket or quote: `(see @a.png)`, `"@a.png"`. An `@` inside a
+// word (an email address) is never a mention.
+const MENTION_REGEX = /(?:^|[\s([{"'`])@([^\s@]+)/g;
+
+/**
+ * Sentence punctuation and closing brackets/quotes a mention picks up when it
+ * ends a sentence or a parenthesis: `look at @shot.png.`, `(@a.ts)`,
+ * `@a.ts, @b.ts`. Until host-kit 0.4.83 the period stayed in the path, the
+ * file was not found and the image or file was silently not attached.
+ */
+const TRAILING_PUNCTUATION = /[.,;:!?)\]}>"'`…]+$/;
+
+/**
+ * The path a mention names: as written when that file exists (a file may
+ * really end in `.`), else with trailing punctuation removed one character at
+ * a time, else (nothing exists) with all of it removed, for a clean "not
+ * found" report.
+ */
+async function resolveMentionPath(raw: string, cwd: string): Promise<string> {
+  let candidate = raw;
+  for (;;) {
+    try {
+      const abs = path.isAbsolute(candidate)
+        ? candidate
+        : path.resolve(cwd, candidate);
+      if ((await fs.promises.stat(abs)).isFile()) {
+        return candidate;
+      }
+    } catch {
+      /* not there: try without the last punctuation character */
+    }
+    if (!TRAILING_PUNCTUATION.test(candidate)) {
+      break;
+    }
+    candidate = candidate.slice(0, -1);
+    if (!candidate) {
+      break;
+    }
+  }
+  return raw.replace(TRAILING_PUNCTUATION, "") || raw;
+}
+
+/** True when `abs` is `root` or inside it (not a sibling sharing its prefix). */
+function isInside(root: string, abs: string): boolean {
+  const rel = path.relative(root, abs);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
 
 /**
  * redact secrets from @-mentioned file content with the
@@ -25,10 +72,12 @@ const MENTION_REGEX = /(?:^|\s)@([^\s@]+)/g;
  * Pulled into a helper so the env check happens once per mention pass.
  */
 function applyMentionSecretRedaction(text: string): string {
-  if (/^(1|true)$/i.test(process.env.BANDIT_NO_SECRET_REDACTION ?? '')) {
+  if (/^(1|true)$/i.test(process.env.BANDIT_NO_SECRET_REDACTION ?? "")) {
     return text;
   }
-  if (!text || text.length === 0) return text;
+  if (!text || text.length === 0) {
+    return text;
+  }
   return redactSecretsString(text);
 }
 const MAX_FILE_BYTES = 64 * 1024; // 64 KB per mention
@@ -37,7 +86,12 @@ const IMAGE_EXT = /\.(?:png|jpe?g|gif|webp|heic|bmp)$/i;
 
 export interface ExpandedPrompt {
   prompt: string;
-  mentions: { path: string; bytes: number; ok: boolean; kind?: 'text' | 'image' }[];
+  mentions: {
+    path: string;
+    bytes: number;
+    ok: boolean;
+    kind?: "text" | "image";
+  }[];
   /**
    * Base64-encoded payloads for any image mentions in the prompt, in the
    * order they appeared. Empty when no images were attached. Caller is
@@ -48,23 +102,30 @@ export interface ExpandedPrompt {
   images: string[];
 }
 
-export async function expandMentions(input: string, cwd: string): Promise<ExpandedPrompt> {
+export async function expandMentions(
+  input: string,
+  cwd: string,
+): Promise<ExpandedPrompt> {
   const matches = [...input.matchAll(MENTION_REGEX)].slice(0, MAX_MENTIONS);
-  if (matches.length === 0) return { prompt: input, mentions: [], images: [] };
+  if (matches.length === 0) {
+    return { prompt: input, mentions: [], images: [] };
+  }
 
   const seen = new Set<string>();
   const sections: string[] = [];
-  const mentions: ExpandedPrompt['mentions'] = [];
+  const mentions: ExpandedPrompt["mentions"] = [];
   const images: string[] = [];
 
   for (const m of matches) {
-    const rel = m[1];
-    if (seen.has(rel)) continue;
+    const rel = await resolveMentionPath(m[1], cwd);
+    if (seen.has(rel)) {
+      continue;
+    }
     seen.add(rel);
 
     const abs = path.isAbsolute(rel) ? rel : path.resolve(cwd, rel);
-    // Guard: don't read outside the workspace.
-    if (!abs.startsWith(path.resolve(cwd))) {
+    // Guard: don't read outside the workspace (`/repo2` is not inside `/repo`).
+    if (!isInside(path.resolve(cwd), abs)) {
       mentions.push({ path: rel, bytes: 0, ok: false });
       continue;
     }
@@ -79,13 +140,18 @@ export async function expandMentions(input: string, cwd: string): Promise<Expand
       // Image branch: encode + register as attachment, emit a short
       // placeholder so the prompt doesn't contain binary gibberish.
       if (IMAGE_EXT.test(rel)) {
-        images.push(raw.toString('base64'));
+        images.push(raw.toString("base64"));
         sections.push(`[Image attached: ${rel} — ${raw.byteLength} bytes]`);
-        mentions.push({ path: rel, bytes: raw.byteLength, ok: true, kind: 'image' });
+        mentions.push({
+          path: rel,
+          bytes: raw.byteLength,
+          ok: true,
+          kind: "image",
+        });
         continue;
       }
       const truncated = raw.byteLength > MAX_FILE_BYTES;
-      const rawContent = raw.subarray(0, MAX_FILE_BYTES).toString('utf-8');
+      const rawContent = raw.subarray(0, MAX_FILE_BYTES).toString("utf-8");
       // redact secrets from @-mentioned file content before
       // it lands in the user message. @-mentions inline file content
       // into the prompt body verbatim; without this pass, dropping
@@ -94,14 +160,22 @@ export async function expandMentions(input: string, cwd: string): Promise<Expand
       // Same redactor that runs on tool-result output, applied here
       // for parity. Opt-out via BANDIT_NO_SECRET_REDACTION env.
       const content = applyMentionSecretRedaction(rawContent);
-      const suffix = truncated ? `\n… (truncated, full file is ${raw.byteLength} bytes)` : '';
+      const suffix = truncated
+        ? `\n… (truncated, full file is ${raw.byteLength} bytes)`
+        : "";
       sections.push(`[File: ${rel}]\n\`\`\`\n${content}${suffix}\n\`\`\``);
-      mentions.push({ path: rel, bytes: raw.byteLength, ok: true, kind: 'text' });
+      mentions.push({
+        path: rel,
+        bytes: raw.byteLength,
+        ok: true,
+        kind: "text",
+      });
     } catch {
       mentions.push({ path: rel, bytes: 0, ok: false });
     }
   }
 
-  const body = sections.length > 0 ? `${input}\n\n${sections.join('\n\n')}` : input;
+  const body =
+    sections.length > 0 ? `${input}\n\n${sections.join("\n\n")}` : input;
   return { prompt: body, mentions, images };
 }
