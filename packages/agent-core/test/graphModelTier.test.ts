@@ -7,6 +7,8 @@ import { describe, it, expect } from 'vitest';
 import {
   assignNodeModels,
   buildPlannerPrompt,
+  defaultNodePrompt,
+  UPSTREAM_CHARS,
   defaultTierForRole,
   describeNodeModel,
   graphFingerprint,
@@ -221,5 +223,25 @@ describe('wrapLoopAsNode with per-node model', () => {
     });
     expect(asked).toEqual(['gemma4:e4b']);
     expect(String(out.output)).toContain('final answer');
+  });
+});
+
+describe('defaultNodePrompt hands dependents the full upstream output', () => {
+  const ctx = (output: unknown, summary?: string): NodeRunContext => ({
+    nodeId: 'synth',
+    signal: new AbortController().signal,
+    upstream: { scan: { id: 'scan', state: 'done', output, summary } },
+  });
+
+  it('uses the output, not the 200-character summary', () => {
+    const long = 'intro line\n' + 'x'.repeat(500) + '\nENDPOINTS: GET /health, POST /rates';
+    const prompt = defaultNodePrompt('Combine.')(ctx(long, long.slice(0, 200)));
+    expect(prompt).toContain('ENDPOINTS: GET /health, POST /rates');
+  });
+
+  it('falls back to the summary without output, and marks a cut', () => {
+    expect(defaultNodePrompt('Combine.')(ctx(undefined, 'just a summary'))).toContain('just a summary');
+    const huge = 'y'.repeat(UPSTREAM_CHARS + 50);
+    expect(defaultNodePrompt('Combine.')(ctx(huge))).toContain('(50 more characters not shown)');
   });
 });

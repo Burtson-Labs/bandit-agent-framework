@@ -35,14 +35,30 @@ export interface LoopNodeDeps {
  */
 export type NodePromptBuilder = (ctx: NodeRunContext) => string;
 
+/** Characters of each upstream result folded into a dependent node's prompt. */
+export const UPSTREAM_CHARS = 8000;
+
 export function defaultNodePrompt(base: string): NodePromptBuilder {
   return (ctx) => {
     const upstreamIds = Object.keys(ctx.upstream);
     if (upstreamIds.length === 0) return base;
     const sections = upstreamIds.map((id) => {
       const r = ctx.upstream[id];
-      const body = r.summary ?? (typeof r.output === 'string' ? r.output : JSON.stringify(r.output ?? ''));
-      return `### Result of "${id}"\n${(body ?? '').toString().slice(0, 4000)}`;
+      // The node's OUTPUT, not its summary: a loop node's summary is the first
+      // 200 characters of its answer (a UI line), so preferring it handed every
+      // synthesis node a few lines of each upstream result and the synthesis
+      // dropped whatever came after them. Summary only when there is no output.
+      const full =
+        typeof r.output === 'string'
+          ? r.output
+          : r.output === undefined || r.output === null
+            ? (r.summary ?? '')
+            : JSON.stringify(r.output);
+      const body =
+        full.length > UPSTREAM_CHARS
+          ? `${full.slice(0, UPSTREAM_CHARS)}\n…(${full.length - UPSTREAM_CHARS} more characters not shown)`
+          : full;
+      return `### Result of "${id}"\n${body}`;
     });
     return `${base}\n\n## Upstream results\n\n${sections.join('\n\n')}`;
   };

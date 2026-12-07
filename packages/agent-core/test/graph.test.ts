@@ -213,8 +213,9 @@ describe('wrapLoopAsNode — one loop turn as a node', () => {
       },
     });
     expect(String(outcome.output)).toMatch(/Summary/);
-    // The upstream section made it into the model's prompt.
+    // The upstream section made it into the model's prompt: the full output,
+    // not the short summary line.
     expect(seenPrompts[0]).toMatch(/Upstream results/);
-    expect(seenPrompts[0]).toMatch(/found README.md/);
+    expect(seenPrompts[0]).toMatch(/README.md is the only doc file\./);
   });
 });
