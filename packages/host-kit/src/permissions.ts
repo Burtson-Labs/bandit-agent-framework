@@ -40,6 +40,7 @@ import {
   allowCandidates,
   canonicalizePath,
   denyCandidates,
+  foldPathKey,
   normalizePathPattern,
   type PathCanonOptions
 } from '@burtson-labs/agent-core';
@@ -323,9 +324,9 @@ export function evaluatePermission(
   const targets = pathTargetsOf(toolName, primary, pathCtx);
   if (targets) {
     const canon = targets.map((t) => canonicalizePath(t, pathCtx ?? {}));
-    if (canon.some((c) => matchesPathRule(toolName, denyCandidates(c), policy.deny, c.caseInsensitive, true))) return 'deny';
-    if (canon.every((c) => matchesPathRule(toolName, allowCandidates(c), policy.allow, c.caseInsensitive, false))) return 'allow';
-    if (canon.some((c) => matchesPathRule(toolName, denyCandidates(c), policy.ask, c.caseInsensitive, true))) return 'ask';
+    if (canon.some((c) => matchesPathRule(toolName, denyCandidates(c), policy.deny, c.caseInsensitive, true, pathCtx))) return 'deny';
+    if (canon.every((c) => matchesPathRule(toolName, allowCandidates(c), policy.allow, c.caseInsensitive, false, pathCtx))) return 'allow';
+    if (canon.some((c) => matchesPathRule(toolName, denyCandidates(c), policy.ask, c.caseInsensitive, true, pathCtx))) return 'ask';
     return defaultDecision(toolName);
   }
   // Deny has highest precedence — explicit deny wins over explicit allow.
@@ -355,8 +356,8 @@ export function permissionRuleMatches(
   if (targets) {
     const canon = targets.map((t) => canonicalizePath(t, pathCtx ?? {}));
     return as === 'allow'
-      ? canon.every((c) => matchesPathRule(toolName, allowCandidates(c), patterns, c.caseInsensitive, false))
-      : canon.some((c) => matchesPathRule(toolName, denyCandidates(c), patterns, c.caseInsensitive, true));
+      ? canon.every((c) => matchesPathRule(toolName, allowCandidates(c), patterns, c.caseInsensitive, false, pathCtx))
+      : canon.some((c) => matchesPathRule(toolName, denyCandidates(c), patterns, c.caseInsensitive, true, pathCtx));
   }
   return matchesAny(toolName, primary, patterns, primaryFull);
 }
@@ -397,7 +398,8 @@ function matchesPathRule(
   candidates: string[],
   patterns: string[],
   caseInsensitive: boolean,
-  protective: boolean
+  protective: boolean,
+  pathCtx?: PermissionPathContext
 ): boolean {
   for (const raw of patterns) {
     const pattern = raw.trim();
@@ -410,9 +412,16 @@ function matchesPathRule(
     if (pattern.slice(0, colon) !== toolName) continue;
     const arg = normalizePathPattern(pattern.slice(colon + 1), caseInsensitive);
     const forms = [arg];
+    // The rule's literal folder, resolved the way the path was (symlinks,
+    // `~`, the workspace root): `read_file:/tmp/x/*` meets a real path under
+    // /private/tmp/x, and `/home/...` meets /System/Volumes/Data/home on macOS.
+    const real = realPatternForm(pattern.slice(colon + 1), caseInsensitive, pathCtx);
+    if (real && real !== arg) forms.push(real);
     if (protective) {
-      const base = /^(.*[^/])\/\*\*?$/.exec(arg);
-      if (base) forms.push(base[1]);
+      for (const f of [...forms]) {
+        const base = /^(.*[^/])\/\*\*?$/.exec(f);
+        if (base) forms.push(base[1]);
+      }
     }
     for (const form of forms) {
       const re = globToRegex(form);
@@ -420,6 +429,26 @@ function matchesPathRule(
     }
   }
   return false;
+}
+
+/**
+ * A rule's path with its literal leading folder canonicalised like a tool
+ * path (agent-core pathCanon), glob tail kept. Null when the rule has no
+ * literal folder or nothing changes.
+ */
+function realPatternForm(rawArg: string, caseInsensitive: boolean, pathCtx?: PermissionPathContext): string | null {
+  if (!pathCtx?.fs) return null;
+  const spelled = rawArg.trim().replace(/\\/g, '/');
+  const parts = spelled.split('/');
+  const firstGlob = parts.findIndex((seg) => /[*?{[]/.test(seg));
+  const literal = (firstGlob === -1 ? parts.slice(0, -1) : parts.slice(0, firstGlob)).join('/');
+  const tail = (firstGlob === -1 ? parts.slice(-1) : parts.slice(firstGlob)).join('/');
+  if (!literal) return null;
+  const c = canonicalizePath(literal, pathCtx);
+  const abs = /^(?:\/|~|[A-Za-z]:\/)/.test(spelled);
+  const base = abs ? (c.real?.absolute ?? c.absolute) : (c.real?.relative ?? c.relative);
+  if (base === null || base === undefined) return null;
+  return foldPathKey(base ? `${base.replace(/\/+$/, '')}/${tail}` : tail, caseInsensitive);
 }
 
 function matchesAny(

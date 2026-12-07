@@ -165,3 +165,22 @@ describe('permissionRuleMatches', () => {
     expect(permissionRuleMatches('run_command', 'git', ['run_command:git *'], 'allow', 'git status')).toBe(true);
   });
 });
+
+describe('rules written through a symlinked folder', () => {
+  (process.platform === 'win32' ? it.skip : it)('an allow on the link spelling matches the real path, and still not a link out of it', () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'perm-alias-'));
+    try {
+      fs.mkdirSync(path.join(base, 'real', 'notes'), { recursive: true });
+      fs.mkdirSync(path.join(base, 'elsewhere'));
+      fs.symlinkSync(path.join(base, 'real'), path.join(base, 'alias'));
+      fs.symlinkSync(path.join(base, 'elsewhere'), path.join(base, 'real', 'notes', 'out'));
+      const ctx = nodePathCanonOptions(path.join(base, 'ws'));
+      const rule: PermissionPolicy = { allow: [`read_file:${base}/alias/notes/*`], deny: [], ask: ['read_file'] };
+      expect(evaluatePermission('read_file', `${base}/alias/notes/a.md`, rule, undefined, ctx)).toBe('allow');
+      expect(evaluatePermission('read_file', `${base}/real/notes/a.md`, rule, undefined, ctx)).toBe('allow');
+      expect(evaluatePermission('read_file', `${base}/alias/notes/out/x`, rule, undefined, ctx)).toBe('ask');
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+});

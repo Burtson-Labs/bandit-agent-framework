@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.86
+
+- Path rules resolve their own literal folder the way tool paths are resolved (symlinks, `~`, the workspace root): a rule written as `read_file:/tmp/x/*` or `/home/me/notes/*` matches the real path under `/private/tmp/x` or `/System/Volumes/Data/home` on macOS. A link out of the folder still does not match.
+
 ## 0.4.85
 
 - `permissionRuleMatches(tool, primary, patterns, 'allow' | 'deny', primaryFull?, pathCtx?)`: did the user write a rule for this call, with `evaluatePermission`'s semantics. Hosts used to probe by passing an allow list in the deny slot, which gave allow rules deny semantics (every spelling, so `docs/../security/x` would count as an explicit allow of `docs/**`).
