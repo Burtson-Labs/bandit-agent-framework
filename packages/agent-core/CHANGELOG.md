@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.6.117
+## 1.6.118
 
 - Graph write nodes. `NodeEnvelope.writeScope` (path globs) confines edit tools to those paths and `protectedPaths` (default `DEFAULT_PROTECTED_PATHS`: CI workflows, lint/test/type-check configs, deny/audit policy, `.bandit/`) is never editable; the envelope still only narrows. The scheduler never runs two nodes with overlapping write scopes at the same time (they run one after the other).
 - Write contracts: `diffWithinScope`, `noProtectedChanges` and host-named `checks` (`RunGraphOptions.runChecks`, run only while no other node is editing; no writer launches while checks run). A change outside every declared scope (for example a command that wrote elsewhere) fails the node when the host passes `workspaceChanges`. `GraphNodeSpec.retry` gives a bounded retry on a contract failure (capped at `MAX_CONTRACT_RETRIES` = 2) with the violations in `NodeRunContext.previousViolations`; `wrapLoopAsNode` adds them to the node prompt.
