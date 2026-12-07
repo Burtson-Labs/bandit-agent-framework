@@ -19,6 +19,7 @@
  * test, so `direct`/`loop` are first-class outcomes, not failures.
  */
 import { validateGraph, type GraphNodeSpec, type GraphSpec, type NodeEnvelope, type NodeExecutor } from './types';
+import type { ModelTierName, NodeModelAssignment } from './modelTier';
 
 export type ExecutionKind = 'direct' | 'loop' | 'graph';
 
@@ -33,6 +34,10 @@ export interface ProposalNode {
   /** Hint that this node only reads/inspects. The HOST decides what envelope
    *  that maps to; in v1 hosts run ALL planned nodes read-only regardless. */
   readOnly?: boolean;
+  /** Optional model-tier hint ("strong" | "fast"). Only a hint: the host
+   *  resolves it against its own tier config and policy (modelTier.ts), and
+   *  synthesis/verify nodes never drop to fast on a hint. */
+  tier?: ModelTierName;
 }
 
 export interface GraphProposal {
@@ -47,6 +52,9 @@ export interface PlannerLimits {
   /** Cap on proposed nodes. Default 6 — enough to prove decomposition,
    *  small enough that a runaway proposal can't fan out a fleet. */
   maxNodes?: number;
+  /** Ask the planner for per-node "tier" hints. Off by default, so hosts that
+   *  do not run model tiers see the exact prompt they always have. */
+  tierHints?: boolean;
 }
 
 const DEFAULT_MAX_NODES = 6;
@@ -70,6 +78,11 @@ export function buildPlannerPrompt(task: string, limits: PlannerLimits = {}): st
     '- Each node prompt must stand alone (its reader sees ONLY that prompt plus its dependencies\' results).',
     '- End with a node that depends on the others and synthesizes the final answer.',
     '- Mark nodes that only read/inspect with "readOnly": true.',
+    ...(limits.tierHints
+      ? [
+          '- Optionally add "tier": "fast" to a node that only gathers or lists material, or "tier": "strong" to one that needs careful reasoning. The final synthesis node is always strong.',
+        ]
+      : []),
     '- Omit "nodes" entirely for "direct" and "loop".',
     '',
     'Task:',
@@ -129,6 +142,7 @@ export function parseGraphProposal(text: string, limits: PlannerLimits = {}): Pa
           label: typeof node.label === 'string' ? node.label : undefined,
           dependsOn: Array.isArray(node.dependsOn) ? node.dependsOn.filter((d): d is string => typeof d === 'string') : undefined,
           readOnly: node.readOnly === true,
+          ...(node.tier === 'strong' || node.tier === 'fast' ? { tier: node.tier } : {}),
         });
       }
       if (errors.length === 0 && nodes.length > 0) {
@@ -186,6 +200,9 @@ export interface MaterializeOptions {
    *  is a HINT; the host decides the actual bounds and may ignore or tighten
    *  it — it can never be loosened by the proposal. */
   envelopeFor: (node: ProposalNode) => NodeEnvelope | undefined;
+  /** Host-owned model assignment per node (modelTier.ts). Absent = every
+   *  node runs on the session model, as before. */
+  modelFor?: (node: ProposalNode) => NodeModelAssignment | undefined;
 }
 
 /** Turn a validated graph proposal into a runnable spec + executor map. */
@@ -201,6 +218,7 @@ export function materializeProposal(
     label: n.label ?? n.id,
     dependsOn: n.dependsOn,
     envelope: opts.envelopeFor(n),
+    ...(opts.modelFor ? withModel(opts.modelFor(n)) : {}),
     // Every planned node must actually produce something — silence is the
     // graph version of a claim without work.
     contract: { outputNonEmpty: true },
@@ -208,4 +226,8 @@ export function materializeProposal(
   const executors: Record<string, NodeExecutor> = {};
   for (const n of proposal.nodes) executors[n.id] = opts.makeExecutor(n);
   return { spec: { nodes: specNodes }, executors };
+}
+
+function withModel(model: NodeModelAssignment | undefined): { model?: NodeModelAssignment } {
+  return model ? { model } : {};
 }

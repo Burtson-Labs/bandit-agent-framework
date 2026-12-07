@@ -159,7 +159,12 @@ export async function runGraph(
     const record = results[id];
     record.state = 'running';
     record.startedAt = Date.now();
-    emit('graph:node_start', { id, label: labelOf.get(id) });
+    const model = specOf.get(id)?.model;
+    emit('graph:node_start', {
+      id,
+      label: labelOf.get(id),
+      ...(model ? { model: model.model, tier: model.tier, modelReasons: model.reasons } : {}),
+    });
     const upstream: Record<string, NodeResult> = {};
     for (const d of deps.get(id) ?? []) upstream[d] = results[d];
 
@@ -170,6 +175,7 @@ export async function runGraph(
           signal: signal ?? new AbortController().signal,
           upstream,
           envelope: specOf.get(id)?.envelope,
+          model,
         });
         // Phase 3: the node only counts as done if its completion contract
         // holds. A violation is a FAILURE — "finished but produced nothing it

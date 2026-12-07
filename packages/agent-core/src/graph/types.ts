@@ -18,6 +18,7 @@
  *      pending → cancelled      (the run's signal aborted before it started)
  *    Terminal states never transition again.
  */
+import type { NodeModelAssignment } from './modelTier';
 
 /** A structured claim about what a node actually did (Phase 3).
  *  e.g. { kind: 'file-changed', detail: 'src/x.ts' }. JSON-serializable. */
@@ -66,6 +67,10 @@ export interface GraphNodeSpec {
   contract?: CompletionContract;
   /** Capability envelope enforced while this node runs. */
   envelope?: NodeEnvelope;
+  /** Model this node runs on, chosen by the host (see modelTier.ts) and
+   *  always inside policy. Absent = the session model. Not part of the
+   *  fingerprint: resuming with a different model is a legitimate retry. */
+  model?: NodeModelAssignment;
 }
 
 export interface GraphSpec {
@@ -120,7 +125,7 @@ export interface GraphCheckpoint {
 }
 
 /** Canonical structural identity: sorted [id → sorted deps] pairs. Label,
- *  contract, and envelope changes deliberately DON'T break resume — retrying
+ *  contract, envelope, and model changes deliberately DON'T break resume — retrying
  *  with a tightened contract or envelope is a legitimate fix-and-resume. */
 export function graphFingerprint(spec: GraphSpec): string {
   const shape = [...spec.nodes]
@@ -147,6 +152,9 @@ export interface NodeRunContext {
    *  executors enforce it automatically (see loopNode.ts); custom executors
    *  receive it here and are expected to honor it. */
   envelope?: NodeEnvelope;
+  /** The node's model assignment, threaded from its spec. Loop-wrapped
+   *  executors hand it to `chatFactory`; absent = the session model. */
+  model?: NodeModelAssignment;
 }
 
 export type NodeExecutor = (ctx: NodeRunContext) => Promise<NodeOutcome> | NodeOutcome;

@@ -17,8 +17,12 @@ export interface LoopNodeDeps {
   /** ChatFn shared by every execution of this node. Provide exactly one of
    *  `chat` / `chatFactory`. */
   chat?: ChatFn;
-  /** Builds a fresh ChatFn per node execution (per-node provider/model). */
-  chatFactory?: () => ChatFn | Promise<ChatFn>;
+  /** Builds a fresh ChatFn per node execution (per-node provider/model).
+   *  Receives the node's run context, so a host can honor `ctx.model`. */
+  chatFactory?: (nodeCtx: NodeRunContext) => ChatFn | Promise<ChatFn>;
+  /** Per-node loop option overrides (e.g. nativeTools for the node's model),
+   *  merged over `loopOptions`. */
+  loopOptionsFor?: (nodeCtx: NodeRunContext) => Partial<ToolUseLoopOptions> | undefined;
   systemPrompt?: string;
   /** Forwarded into the loop (beforeToolExecute gate, emitEvent, budgets…).
    *  The graph run's AbortSignal is injected automatically. */
@@ -50,7 +54,8 @@ export function wrapLoopAsNode(deps: LoopNodeDeps, buildPrompt: NodePromptBuilde
     throw new Error('wrapLoopAsNode: provide chat or chatFactory');
   }
   return async (nodeCtx) => {
-    const chat = deps.chatFactory ? await deps.chatFactory() : deps.chat!;
+    const chat = deps.chatFactory ? await deps.chatFactory(nodeCtx) : deps.chat!;
+    const loopOptions: ToolUseLoopOptions = { ...(deps.loopOptions ?? {}), ...(deps.loopOptionsFor?.(nodeCtx) ?? {}) };
     // Auto-evidence: successful edit-tool results become 'file-changed'
     // evidence without the executor author doing anything — so a contract
     // like requireEvidence:[{kind:'file-changed'}] works out of the box.
@@ -58,7 +63,7 @@ export function wrapLoopAsNode(deps: LoopNodeDeps, buildPrompt: NodePromptBuilde
     const EDIT_TOOLS = new Set(['write_file', 'apply_edit', 'replace_range', 'apply_patch', 'delete_file']);
     const evidence: EvidenceItem[] = [];
     const lastPath = new Map<string, string>();
-    const callerEmit = deps.loopOptions?.emitEvent;
+    const callerEmit = loopOptions.emitEvent;
     const emitEvent = (type: string, payload?: unknown): void => {
       const p = (payload ?? {}) as { name?: string; params?: Record<string, string>; isError?: boolean };
       if (type === 'tool_loop:tool_execute' && p.name && EDIT_TOOLS.has(p.name)) {
@@ -71,9 +76,9 @@ export function wrapLoopAsNode(deps: LoopNodeDeps, buildPrompt: NodePromptBuilde
     // Phase 6: the node's envelope (from its spec, threaded via NodeRunContext)
     // composes with any host-injected gate — envelope first, host policy
     // second, first deny wins. The envelope can only narrow, never widen.
-    const gate = composeGates(envelopeGate(nodeCtx.envelope), deps.loopOptions?.beforeToolExecute);
+    const gate = composeGates(envelopeGate(nodeCtx.envelope), loopOptions.beforeToolExecute);
     const loop = createToolUseLoop(deps.registry, deps.ctx, {
-      ...(deps.loopOptions ?? {}),
+      ...loopOptions,
       beforeToolExecute: gate,
       emitEvent,
       signal: nodeCtx.signal,
