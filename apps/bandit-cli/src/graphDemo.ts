@@ -14,8 +14,8 @@
  * settle persists to .bandit/graph-run.json so `bandit graph resume` (or
  * `--resume` here) restores finished nodes instantly.
  *
- * Flag-gated (BANDIT_GRAPH=1): the graph runtime ships dark until it earns
- * its way into defaults via the bench.
+ * The graph runtime is on by default (2026-09-04); BANDIT_GRAPH=0 turns it
+ * off (graphFlagGate below).
  */
 import * as path from 'path';
 import {

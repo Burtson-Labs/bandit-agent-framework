@@ -6004,7 +6004,7 @@ async function main(): Promise<void> {
   }
 
   if (rawArgs[0] === 'graph') {
-    // Experimental graph runtime (BANDIT_GRAPH=1).
+    // Graph runtime: on by default; BANDIT_GRAPH=0 turns it off.
     //   graph demo             two parallel read-only scans → synthesize
     //   graph plan "<task>"    model classifies direct|loop|graph + proposes a
     //                          DAG; --run executes it (read-only envelopes)
@@ -6029,7 +6029,7 @@ async function main(): Promise<void> {
   }
 
   if (rawArgs[0] === 'spec') {
-    // Spec-driven development (BANDIT_GRAPH=1): spec markdown → graph plan whose
+    // Spec-driven development (graph runtime; BANDIT_GRAPH=0 turns it off): spec markdown → graph plan whose
     // final node verifies every acceptance criterion. `spec new <name>` scaffolds.
     const { runSpecCommand } = await import('./graphPlan');
     await runSpecCommand(rawArgs.slice(1), process.cwd());

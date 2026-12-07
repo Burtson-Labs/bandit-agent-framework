@@ -9,7 +9,7 @@
  * `bandit graph resume` continues the last persisted run (demo or planned) —
  * finished nodes restore instantly, the rest re-run.
  *
- * Flag-gated (BANDIT_GRAPH=1), like the rest of the graph runtime.
+ * On by default like the rest of the graph runtime; BANDIT_GRAPH=0 turns it off.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -137,7 +137,7 @@ export async function runGraphPlan(argv: string[], cwd: string): Promise<void> {
   if (!doRun) {
     process.stdout.write(
       '\n' + c.dim('  Proposal only — nothing ran. Execute it (all nodes read-only) with:\n') +
-      `  ${c.cyan(`BANDIT_GRAPH=1 bandit graph plan "${task.replace(/"/g, '\\"')}" --run`)}\n`
+      `  ${c.cyan(`bandit graph plan "${task.replace(/"/g, '\\"')}" --run`)}\n`
     );
     return;
   }
@@ -250,7 +250,7 @@ export async function runSpecCommand(argv: string[], cwd: string): Promise<void>
     process.stdout.write(
       c.green(`${glyph.check} created ${path.relative(cwd, specPath)}\n`) +
       c.dim('  Fill in the goal + acceptance criteria, then: ') +
-      c.cyan(`BANDIT_GRAPH=1 bandit spec run ${path.relative(cwd, specPath)}\n`)
+      c.cyan(`bandit spec run ${path.relative(cwd, specPath)}\n`)
     );
     return;
   }

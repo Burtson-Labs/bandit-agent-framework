@@ -959,10 +959,10 @@ Bandit runs the whole agent loop right in the side panel — listing and reading
 </ul>
 <p><strong>shift+tab</strong> cycles ask → auto → plan in the CLI; click the status-bar item or composer pill in the editor. <code>/permissions</code> shows the mode, session grants, and an audit of everything auto mode approved without asking.</p>
 <h2>Experimental previews</h2>
-<p>Shipping dark, behind flags, while they earn their defaults:</p>
+<p>Previews in the CLI, still changing:</p>
 <ul>
 <li><strong>Live-session remote control (<code>/remote on</code>).</strong> Registers your running CLI session with Bandit cloud so it can be watched and driven from another surface: your turns mirror up, input sent from the web runs <em>in the same conversation</em> on your machine (read-only plan mode by default). <code>/remote off</code> stops it; <code>bandit runner</code> is the headless sibling that accepts one-shot dispatched tasks.</li>
-<li><strong>Graph runs (<code>BANDIT_GRAPH=1</code>).</strong> A dependency-graph runtime over the same tool loop: <code>bandit graph demo</code> (two parallel read-only scans → a synthesized brief), <code>bandit graph plan &quot;&lt;task&gt;&quot;</code> (the model classifies direct / loop / graph and proposes a DAG — you see it before anything runs; <code>--run</code> executes with every node read-only), <code>bandit graph resume</code> (checkpointed runs restore finished nodes instantly), and <code>/graph</code> in the REPL (<code>status</code> · <code>inspect &lt;node&gt;</code> · <code>why &lt;node&gt;</code> · <code>retry &lt;node&gt;</code>). Per-node capability envelopes and completion contracts are enforced by the host, never the model.</li>
+<li><strong>Graph runs (CLI; on by default, <code>BANDIT_GRAPH=0</code> turns them off).</strong> A dependency-graph runtime over the same tool loop. The REPL routes a fresh, read-shaped prompt that splits into independent parts to a graph run on its own; the commands are <code>bandit graph demo</code> (two parallel read-only scans → a synthesized brief), <code>bandit graph plan &quot;&lt;task&gt;&quot;</code> (the model classifies direct / loop / graph and proposes a DAG — you see it before anything runs; <code>--run</code> executes with every node read-only), <code>bandit graph resume</code> (checkpointed runs restore finished nodes instantly), and <code>/graph</code> in the REPL (<code>status</code> · <code>inspect &lt;node&gt;</code> · <code>why &lt;node&gt;</code> · <code>retry &lt;node&gt;</code>). Per-node capability envelopes and completion contracts are enforced by the host, never the model.</li>
 </ul>
 <h2>MCP — Model Context Protocol, both directions</h2>
 <p>Bandit speaks <a href="./glossary.html#mcp" class="glossary-link" title="Glossary">MCP</a> as both a <strong>client</strong> and a <strong>server</strong>. Any MCP server you can spawn plugs into the same tool-use loop the IDE uses for <code>read_file</code> / <code>apply_edit</code>. Conversely, any MCP-speaking client (Claude Desktop, Cursor, Cline, Continue, etc.) can drive Bandit’s native tools through the standard JSON-RPC envelope.</p>
@@ -1096,7 +1096,7 @@ Bandit runs the whole agent loop right in the side panel — listing and reading
 </tr>
 <tr>
 <td><code>/graph [inspect|why|retry &lt;node&gt;]</code></td>
-<td>Inspect the last graph run: per-node state, evidence, root-cause of blocked nodes, targeted retry (experimental, <code>BANDIT_GRAPH=1</code>).</td>
+<td>Inspect the last graph run: per-node state, evidence, root-cause of blocked nodes, targeted retry (CLI graph runtime, on by default).</td>
 </tr>
 <tr>
 <td><code>/plan &lt;goal&gt;</code></td>

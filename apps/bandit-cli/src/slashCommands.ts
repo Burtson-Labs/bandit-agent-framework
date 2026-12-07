@@ -2360,7 +2360,7 @@ export const slashCommands: SlashCommand[] = [
       const loaded = loadRunFile(ctx.cwd);
       if (loaded === null) {
         return c.dim('No graph run recorded yet. Run one with: ')
-          + c.cyan('BANDIT_GRAPH=1 bandit graph demo')
+          + c.cyan('bandit graph demo')
           + c.dim(' or ') + c.cyan('bandit graph plan "…" --run');
       }
       if (!loaded.ok) return c.red(`Can't read the last run: ${loaded.error}`);
@@ -2384,7 +2384,7 @@ export const slashCommands: SlashCommand[] = [
           return [
             c.green(`${glyph.check} invalidated ${result.invalidated.length} node(s): ${result.invalidated.join(', ')}`),
             c.dim('  They will re-run (finished work elsewhere restores instantly):'),
-            '  ' + c.cyan('BANDIT_GRAPH=1 bandit graph resume')
+            '  ' + c.cyan('bandit graph resume')
           ].join('\n');
         }
         default:

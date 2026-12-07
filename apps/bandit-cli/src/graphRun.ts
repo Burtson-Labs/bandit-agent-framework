@@ -159,7 +159,7 @@ export async function runSpecLive(opts: {
 export async function resumeSpecLive(cwd: string, deps: LoopNodeHostDeps): Promise<GraphRunResult | null> {
   const loaded = loadRunFile(cwd);
   if (loaded === null) {
-    process.stdout.write(c.dim('No graph run to resume. Start one with: ') + c.cyan('BANDIT_GRAPH=1 bandit graph demo') + c.dim(' or ') + c.cyan('bandit graph plan "…" --run') + '\n');
+    process.stdout.write(c.dim('No graph run to resume. Start one with: ') + c.cyan('bandit graph demo') + c.dim(' or ') + c.cyan('bandit graph plan "…" --run') + '\n');
     return null;
   }
   if (!loaded.ok) {
