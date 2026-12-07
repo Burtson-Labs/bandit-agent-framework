@@ -9,14 +9,9 @@ import {
   StopIcon,
   XCircleIcon
 } from "@heroicons/react/24/outline";
-import {
-  canResumeGraphRun,
-  graphNodeDepths,
-  graphRunCounts,
-  type GraphNodeView,
-  type GraphRunView
-} from "@burtson-labs/agent-core";
+import type { GraphNodeView, GraphRunView } from "@burtson-labs/agent-core";
 import { classNames } from "../utils/classNames.js";
+import { canResume, nodeDepths, runCounts } from "../utils/graphView.js";
 
 /**
  * One graph turn: the plan (nodes in dependency columns), live per-node
@@ -210,7 +205,7 @@ export const GraphRunCard = ({
   const [selectedId, setSelectedId] = useState<string | undefined>(initialNodeId);
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const columns = useMemo(() => {
-    const depths = graphNodeDepths(view.nodes);
+    const depths = nodeDepths(view.nodes);
     const cols: GraphNodeView[][] = [];
     for (const node of view.nodes) {
       const d = depths[node.id] ?? 0;
@@ -218,9 +213,9 @@ export const GraphRunCard = ({
     }
     return cols.filter(Boolean);
   }, [view.nodes]);
-  const counts = graphRunCounts(view);
+  const counts = runCounts(view);
   const active = view.status === "planning" || view.status === "running";
-  const resumable = canResumeGraphRun(view);
+  const resumable = canResume(view);
   const selected = view.nodes.find((n) => n.id === selectedId);
   const violations = view.policy?.violations ?? [];
   const duration = formatDuration(view.durationMs);
