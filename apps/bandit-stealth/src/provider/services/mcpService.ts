@@ -13,6 +13,11 @@
  * extension to "no MCP" mode (the getter returns a fresh, empty
  * pool) instead of blocking activation.
  *
+ * Managed policy (C2): the pool is a PolicyMcpClientPool, so a server
+ * the organization's `mcp` lists refuse is never registered (enforce) or
+ * is registered with the refusal logged and audited (watch, the default);
+ * see helpers/managedPolicy.ts.
+ *
  * Trust gate: first-spawn of an unapproved server config opens a
  * VS Code modal. "Always allow" persists the fingerprint to
  * `~/.bandit/mcp-trust.json` so the next session doesn't re-prompt.
@@ -25,7 +30,7 @@
  */
 import * as vscode from 'vscode';
 import {
-  McpClientPool,
+  type McpClientPool,
   fingerprintServerConfig
 } from '@burtson-labs/agent-core';
 import {
@@ -36,6 +41,7 @@ import {
   registerMcpServersFromDisk
 } from '@burtson-labs/host-kit';
 import { buildMcpSnapshot } from '../../helpers/mcpLifecycle';
+import { PolicyMcpClientPool } from './policyMcpPool';
 
 function isLoopbackUrl(raw: string): boolean {
   try {
@@ -71,10 +77,10 @@ export class McpService {
   get pool(): McpClientPool {
     if (this.instance) {return this.instance;}
     if (this.failed) {
-      return new McpClientPool();
+      return new PolicyMcpClientPool();
     }
     try {
-      this.instance = new McpClientPool({
+      this.instance = new PolicyMcpClientPool({
         resolveAuthToken: (kind) => {
           if (kind !== 'bandit-api-key') {return undefined;}
           // SecretStorage reads are async but the pool's resolver
@@ -135,7 +141,7 @@ export class McpService {
       console.warn('[bandit][mcp] pool init failed; MCP disabled for this session', err);
       this.failed = true;
       this.instance = null;
-      return new McpClientPool();
+      return new PolicyMcpClientPool();
     }
     return this.instance;
   }
