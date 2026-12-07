@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.6.117
+
+- Graph write nodes. `NodeEnvelope.writeScope` (path globs) confines edit tools to those paths and `protectedPaths` (default `DEFAULT_PROTECTED_PATHS`: CI workflows, lint/test/type-check configs, deny/audit policy, `.bandit/`) is never editable; the envelope still only narrows. The scheduler never runs two nodes with overlapping write scopes at the same time (they run one after the other).
+- Write contracts: `diffWithinScope`, `noProtectedChanges` and host-named `checks` (`RunGraphOptions.runChecks`, run only while no other node is editing; no writer launches while checks run). A change outside every declared scope (for example a command that wrote elsewhere) fails the node when the host passes `workspaceChanges`. `GraphNodeSpec.retry` gives a bounded retry on a contract failure (capped at `MAX_CONTRACT_RETRIES` = 2) with the violations in `NodeRunContext.previousViolations`; `wrapLoopAsNode` adds them to the node prompt.
+- Checkpoints record each write node's files and hashes (`NodeResult.writes`, via `hashFiles`). On resume a finished write node is re-verified (hashes, then its checks) instead of re-run; if its files changed since, it fails with the list rather than running again. A node that was mid-run gets `interrupted: true`.
+- Planner: `PlannerLimits.writes` offers write nodes (`writes` globs, `checks` from the host's list); validation rejects writes when not offered, whole-repo or escaping scopes, gate-file scopes, unknown checks, and any write node without a verify node depending on it. `proposalWriteConflicts` lists pairs that will be serialized.
+- `classifyExternalSideEffect(call)`: pushes, tags, publishes, deploys, cluster/cloud changes, remote shells, outbound sends and MCP tools, for hosts that make these ask in every mode inside graph nodes.
+- `wrapLoopAsNode` records every file an edit touches (all files in a patch, parallel edits of one tool) as `file-changed` evidence.
+
 ## 1.6.112
 
 - Plan close-out wording: only items that are part of the current request are to be finished before the plan update; others just get their status recorded (hosts that keep unfinished items across turns no longer invite scope creep). `getPlanItems` returning an empty list skips the check, for plan-only modes.

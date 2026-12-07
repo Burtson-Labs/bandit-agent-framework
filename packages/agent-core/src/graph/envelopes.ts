@@ -20,6 +20,7 @@
  * can only deny.
  */
 import type { NodeEnvelope } from './types';
+import { DEFAULT_PROTECTED_PATHS, EDIT_TOOLS, checkWriteScope } from './writes';
 
 /** Same shape the tool loop's beforeToolExecute uses — kept structural so the
  *  graph module doesn't import loop types it doesn't need. */
@@ -32,8 +33,14 @@ export type ToolGate = (call: { name: string; params: Record<string, string> }) 
  *  - `denyTools` always blocks its entries (deny wins over allow).
  *  - `allowTools`, when present, blocks everything NOT listed.
  *  - No envelope / empty envelope = allow everything (the host gate still runs).
+ *  - `writeScope`, when present, confines edit tools to those paths and never
+ *    lets them touch `protectedPaths` (default DEFAULT_PROTECTED_PATHS). An
+ *    envelope with an allowlist but no writeScope keeps its old meaning.
  */
-export function envelopeGate(envelope: NodeEnvelope | undefined): ToolGate {
+export function envelopeGate(
+  envelope: NodeEnvelope | undefined,
+  opts: { workspaceRoot?: string } = {}
+): ToolGate {
   const deny = new Set(envelope?.denyTools ?? []);
   const allow = envelope?.allowTools ? new Set(envelope.allowTools) : null;
   return (call) => {
@@ -48,6 +55,14 @@ export function envelopeGate(envelope: NodeEnvelope | undefined): ToolGate {
         allow: false,
         reason: `node envelope allows only [${[...allow].join(', ')}] — "${call.name}" is outside this node's capabilities; use the allowed tools or report what you would have done.`
       };
+    }
+    if (envelope?.writeScope && EDIT_TOOLS.has(call.name)) {
+      return checkWriteScope(
+        call,
+        envelope.writeScope,
+        envelope.protectedPaths ?? DEFAULT_PROTECTED_PATHS,
+        opts.workspaceRoot
+      );
     }
     return { allow: true };
   };

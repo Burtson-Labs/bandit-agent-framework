@@ -346,6 +346,8 @@ export async function runGraphTurn(opts: RunGraphTurnOptions): Promise<GraphTurn
         error: r.error,
         contractViolations: r.contractViolations,
         durationMs: r.durationMs,
+        ...(r.writes ? { writes: r.writes } : {}),
+        ...(r.attempts && r.attempts > 1 ? { attempts: r.attempts } : {}),
       });
     }
   };

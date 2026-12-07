@@ -888,6 +888,10 @@ function ChatPanel({ messages, onSend }) {
 <td><code>ask_user</code> questions: radio options, typed answers, tabs plus a review step for several questions. <code>toUserInputResponse</code> builds the host’s <code>userInputResponse</code> message. Focuses itself on mount without scrolling the page; <code>autoFocus={false}</code> opts out (e.g. a demo below the fold)</td>
 </tr>
 <tr>
+<td><code>GraphRunCard</code></td>
+<td>One graph turn from agent-core’s <code>GraphRunView</code> (<code>reduceGraphEvent</code>): nodes in dependency columns with live state, an inspector per node (instruction, contract result, evidence, error, output), the org-policy note (watch or enforced), and Stop / Resume / Retry node when the host passes those callbacks. Same card in the IDE, Agents window, web and Desktop</td>
+</tr>
+<tr>
 <td><code>TaskList</code></td>
 <td>Compact list of in-flight + recent agent runs</td>
 </tr>

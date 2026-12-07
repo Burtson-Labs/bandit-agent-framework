@@ -63,6 +63,14 @@ export interface GraphNodeView {
   contractViolations?: string[];
   startedAt?: number;
   durationMs?: number;
+  /** Write nodes: true from graph:node_start's `write` flag. */
+  write?: boolean;
+  /** Executor runs so far (graph:node_retry bumps it). */
+  attempts?: number;
+  /** True while the host runs the node's named checks. */
+  checking?: boolean;
+  /** Files the node changed (graph:node_result `writes`). */
+  writes?: Array<{ path: string; hash: string | null }>;
 }
 
 export type GraphRunViewStatus =
@@ -182,15 +190,29 @@ export function reduceGraphEvent(view: GraphRunView, type: string, payload?: unk
           error: undefined,
           contractViolations: undefined,
           ...(typeof p.model === 'string' ? { model: p.model } : {}),
+          ...(p.write === true ? { write: true, readOnly: false } : {}),
         },
         label
       );
+    case 'graph:node_retry':
+      return patchNode(
+        view,
+        id,
+        {
+          attempts: typeof p.attempt === 'number' ? p.attempt : undefined,
+          checking: false,
+          contractViolations: Array.isArray(p.violations) ? (p.violations as string[]) : undefined,
+        },
+        label
+      );
+    case 'graph:node_checks':
+      return patchNode(view, id, { checking: true }, label);
     case 'graph:node_done':
-      return patchNode(view, id, { state: 'done', summary: clip(p.summary, 400) }, label);
+      return patchNode(view, id, { state: 'done', checking: false, summary: clip(p.summary, 400) }, label);
     case 'graph:node_restored':
       return patchNode(view, id, { state: 'done', restored: true, summary: clip(p.summary, 400) }, label);
     case 'graph:node_failed':
-      return patchNode(view, id, { state: 'failed', error: clip(p.error, 600) }, label);
+      return patchNode(view, id, { state: 'failed', checking: false, error: clip(p.error, 600) }, label);
     case 'graph:node_contract_violation':
       return patchNode(
         view,
@@ -214,6 +236,8 @@ export function reduceGraphEvent(view: GraphRunView, type: string, payload?: unk
           ...(p.error !== undefined ? { error: clip(p.error, 600) } : {}),
           ...(Array.isArray(p.contractViolations) ? { contractViolations: p.contractViolations as string[] } : {}),
           ...(typeof p.durationMs === 'number' ? { durationMs: p.durationMs } : {}),
+          ...(Array.isArray(p.writes) ? { writes: p.writes as GraphNodeView['writes'] } : {}),
+          ...(typeof p.attempts === 'number' ? { attempts: p.attempts } : {}),
         },
         label
       );

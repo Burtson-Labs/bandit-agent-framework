@@ -10,6 +10,7 @@ import type { ChatFn, ToolExecutionContext } from '../tools/tool-types';
 import type { ToolRegistry } from '../tools/tool-registry';
 import type { EvidenceItem, NodeExecutor, NodeRunContext } from './types';
 import { composeGates, envelopeGate } from './envelopes';
+import { EDIT_TOOLS, editTargets } from './writes';
 
 export interface LoopNodeDeps {
   registry: ToolRegistry;
@@ -76,30 +77,47 @@ export function wrapLoopAsNode(deps: LoopNodeDeps, buildPrompt: NodePromptBuilde
     // evidence without the executor author doing anything — so a contract
     // like requireEvidence:[{kind:'file-changed'}] works out of the box.
     // The caller's own emitEvent (if any) still sees every event.
-    const EDIT_TOOLS = new Set(['write_file', 'apply_edit', 'replace_range', 'apply_patch', 'delete_file']);
+    // Targets queue per tool name (FIFO), filled when the gate ALLOWS an edit
+    // (a refused call never reaches the queue) and drained by its result: a
+    // node may run two edits of the same tool in one batch, and apply_patch
+    // names its files in the patch.
     const evidence: EvidenceItem[] = [];
-    const lastPath = new Map<string, string>();
+    const pendingTargets = new Map<string, string[][]>();
     const callerEmit = loopOptions.emitEvent;
     const emitEvent = (type: string, payload?: unknown): void => {
-      const p = (payload ?? {}) as { name?: string; params?: Record<string, string>; isError?: boolean };
-      if (type === 'tool_loop:tool_execute' && p.name && EDIT_TOOLS.has(p.name)) {
-        lastPath.set(p.name, p.params?.path ?? '');
-      } else if (type === 'tool_loop:tool_result' && p.name && EDIT_TOOLS.has(p.name) && !p.isError) {
-        evidence.push({ kind: 'file-changed', detail: lastPath.get(p.name) || undefined });
+      const p = (payload ?? {}) as { name?: string; isError?: boolean };
+      if (type === 'tool_loop:tool_result' && p.name && EDIT_TOOLS.has(p.name)) {
+        const targets = pendingTargets.get(p.name)?.shift() ?? [];
+        if (!p.isError) {
+          if (targets.length === 0) evidence.push({ kind: 'file-changed' });
+          for (const t of targets) evidence.push({ kind: 'file-changed', detail: t });
+        }
       }
       callerEmit?.(type, payload);
     };
     // Phase 6: the node's envelope (from its spec, threaded via NodeRunContext)
     // composes with any host-injected gate — envelope first, host policy
     // second, first deny wins. The envelope can only narrow, never widen.
-    const gate = composeGates(envelopeGate(nodeCtx.envelope), loopOptions.beforeToolExecute);
+    const composed = composeGates(
+      envelopeGate(nodeCtx.envelope, { workspaceRoot: deps.ctx.workspaceRoot }),
+      loopOptions.beforeToolExecute
+    );
+    const gate: typeof composed = async (call) => {
+      const verdict = await composed(call);
+      if (verdict.allow && EDIT_TOOLS.has(call.name)) {
+        const queue = pendingTargets.get(call.name) ?? [];
+        queue.push(editTargets(call) ?? []);
+        pendingTargets.set(call.name, queue);
+      }
+      return verdict;
+    };
     const loop = createToolUseLoop(deps.registry, deps.ctx, {
       ...loopOptions,
       beforeToolExecute: gate,
       emitEvent,
       signal: nodeCtx.signal,
     });
-    const result = await loop.run(buildPrompt(nodeCtx), chat, deps.systemPrompt);
+    const result = await loop.run(withAttemptNotes(buildPrompt(nodeCtx), nodeCtx), chat, deps.systemPrompt);
     if (result.cancelled) {
       throw new Error('node cancelled');
     }
@@ -109,4 +127,26 @@ export function wrapLoopAsNode(deps: LoopNodeDeps, buildPrompt: NodePromptBuilde
       evidence,
     };
   };
+}
+
+/**
+ * What a re-run node must know: its previous attempt broke its contract (and
+ * why), or the run it belongs to died while it was working. Its files may
+ * already hold that earlier work — it must look before it changes anything.
+ */
+export function withAttemptNotes(prompt: string, ctx: NodeRunContext): string {
+  const notes: string[] = [];
+  if (ctx.previousViolations?.length) {
+    notes.push(
+      `## Your previous attempt did not meet this node's contract (attempt ${ctx.attempt ?? 2})\n` +
+        ctx.previousViolations.map((v) => `- ${v.slice(0, 2000)}`).join('\n') +
+        '\nYour earlier changes are still in the files. Read them, fix what the contract reports, and stay inside your write scope.'
+    );
+  }
+  if (ctx.interrupted) {
+    notes.push(
+      '## This node was interrupted in an earlier run\nFiles in your write scope may already contain part of that work. Read them before changing anything; do not apply the same change twice.'
+    );
+  }
+  return notes.length ? `${prompt}\n\n${notes.join('\n\n')}` : prompt;
 }

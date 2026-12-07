@@ -18,7 +18,21 @@
  * "graph always wins" is exactly the assumption Phase 10's bench exists to
  * test, so `direct`/`loop` are first-class outcomes, not failures.
  */
-import { validateGraph, type GraphNodeSpec, type GraphSpec, type NodeEnvelope, type NodeExecutor } from './types';
+import {
+  validateGraph,
+  type CompletionContract,
+  type GraphNodeSpec,
+  type GraphSpec,
+  type NodeEnvelope,
+  type NodeExecutor,
+} from './types';
+import {
+  DEFAULT_PROTECTED_PATHS,
+  ancestorsOf,
+  scopeGlobProblem,
+  scopeTouchesProtected,
+  writeConflicts,
+} from './writes';
 import type { ModelTierName, NodeModelAssignment } from './modelTier';
 
 export type ExecutionKind = 'direct' | 'loop' | 'graph';
@@ -38,6 +52,13 @@ export interface ProposalNode {
    *  resolves it against its own tier config and policy (modelTier.ts), and
    *  synthesis/verify nodes never drop to fast on a hint. */
   tier?: ModelTierName;
+  /** Write nodes only (when the host enables writes): workspace-relative
+   *  path globs this node changes. The host turns it into the node's write
+   *  scope; edits outside it are refused. */
+  writes?: string[];
+  /** Host-named checks this node must pass (verify nodes), from the list the
+   *  host offered the planner. Names only — never commands. */
+  checks?: string[];
 }
 
 export interface GraphProposal {
@@ -55,9 +76,33 @@ export interface PlannerLimits {
   /** Ask the planner for per-node "tier" hints. Off by default, so hosts that
    *  do not run model tiers see the exact prompt they always have. */
   tierHints?: boolean;
+  /**
+   * Offer write nodes. Absent = every node is read-only and a proposal that
+   * declares writes is rejected. `checks` are the check names the host can
+   * run; a write graph must end in a verify node using at least one of them,
+   * so with no checks the host cannot verify writes and none are offered.
+   */
+  writes?: { checks: string[]; protectedPaths?: readonly string[] };
 }
 
 const DEFAULT_MAX_NODES = 6;
+
+function writeRules(limits: PlannerLimits): string[] {
+  const w = limits.writes;
+  if (!w || w.checks.length === 0) {
+    return ['- Every node is read-only: a task that must change files is "loop", not "graph".'];
+  }
+  return [
+    '',
+    'Nodes may change files (write nodes) when the task is code work that splits into independent parts:',
+    '- A write node lists the files or folders it changes in "writes" (workspace-relative paths or globs such as "src/parser/**" or "src/util.ts"). Keep it narrow; never the whole repository.',
+    '- Write nodes that do not depend on each other run in parallel, so their "writes" must not overlap. When two parts touch the same files, make one depend on the other.',
+    `- End with a verify node ("readOnly": true) that depends on every write node and lists the checks to run in "checks" — choose from: ${w.checks.map((c) => `"${c}"`).join(', ')}.`,
+    '- Never change CI workflows, lint, test or type-check configuration, or other gate files, and never push, publish, tag, deploy or send anything: those are the user\'s steps after the graph.',
+    '- Plain single-area changes are "loop". Use "graph" for writes only when the parts are genuinely independent.',
+    '- Example node: {"id":"update-parser","prompt":"…","writes":["src/parser/**"]} and {"id":"verify","prompt":"Run the checks.","dependsOn":["update-parser","update-cli"],"readOnly":true,"checks":["tests"]}',
+  ];
+}
 
 /** The classification+proposal prompt. One completion, no tools. */
 export function buildPlannerPrompt(task: string, limits: PlannerLimits = {}): string {
@@ -84,6 +129,7 @@ export function buildPlannerPrompt(task: string, limits: PlannerLimits = {}): st
         ]
       : []),
     '- Omit "nodes" entirely for "direct" and "loop".',
+    ...writeRules(limits),
     '',
     'Task:',
     task.trim()
@@ -136,6 +182,8 @@ export function parseGraphProposal(text: string, limits: PlannerLimits = {}): Pa
           errors.push(`node "${node.id}": missing or trivial prompt`);
           continue;
         }
+        const writes = Array.isArray(node.writes) ? node.writes : undefined;
+        const checks = Array.isArray(node.checks) ? node.checks : undefined;
         nodes.push({
           id: node.id.trim(),
           prompt: node.prompt.trim(),
@@ -143,6 +191,8 @@ export function parseGraphProposal(text: string, limits: PlannerLimits = {}): Pa
           dependsOn: Array.isArray(node.dependsOn) ? node.dependsOn.filter((d): d is string => typeof d === 'string') : undefined,
           readOnly: node.readOnly === true,
           ...(node.tier === 'strong' || node.tier === 'fast' ? { tier: node.tier } : {}),
+          ...(writes && writes.length ? { writes: writes.map((w) => (typeof w === 'string' ? w.trim() : (w as unknown as string))) } : {}),
+          ...(checks && checks.length ? { checks: checks as string[] } : {}),
         });
       }
       if (errors.length === 0 && nodes.length > 0) {
@@ -150,6 +200,7 @@ export function parseGraphProposal(text: string, limits: PlannerLimits = {}): Pa
         const structural = validateGraph({ nodes: nodes.map(({ id, dependsOn }) => ({ id, dependsOn })) });
         if (!structural.ok) errors.push(...structural.errors);
       }
+      if (errors.length === 0 && nodes.length > 0) errors.push(...validateWriteProposal(nodes, limits));
     }
   }
 
@@ -163,6 +214,60 @@ export function parseGraphProposal(text: string, limits: PlannerLimits = {}): Pa
       nodes,
     },
   };
+}
+
+/**
+ * Host rules for write proposals: writes only when offered, narrow scopes
+ * inside the workspace that keep off gate files, checks only from the offered
+ * names, and every write node covered by a verify node that depends on it.
+ */
+function validateWriteProposal(nodes: ProposalNode[], limits: PlannerLimits): string[] {
+  const errors: string[] = [];
+  const offered = limits.writes && limits.writes.checks.length > 0 ? limits.writes : undefined;
+  const protectedPaths = offered?.protectedPaths ?? DEFAULT_PROTECTED_PATHS;
+  const writers = nodes.filter((n) => n.writes?.length);
+  for (const n of nodes) {
+    if (n.writes?.length) {
+      if (!offered) {
+        errors.push(`node "${n.id}" declares writes, but this graph is read-only`);
+        continue;
+      }
+      if (n.readOnly) errors.push(`node "${n.id}" is marked readOnly but declares writes`);
+      if (n.checks?.length) errors.push(`node "${n.id}": put checks on a verify node, not on a write node`);
+      for (const w of n.writes) {
+        const problem = typeof w === 'string' ? scopeGlobProblem(w) : 'write scope entries must be strings';
+        if (problem) errors.push(`node "${n.id}": ${problem}`);
+      }
+      const prot = scopeTouchesProtected(n.writes.filter((w) => typeof w === 'string'), protectedPaths);
+      if (prot.length) errors.push(`node "${n.id}" would change gate files: ${prot.join(', ')}`);
+    }
+    if (n.checks?.length) {
+      if (!offered) errors.push(`node "${n.id}" declares checks, but this graph is read-only`);
+      else {
+        const unknown = n.checks.filter((c) => typeof c !== 'string' || !offered.checks.includes(c));
+        if (unknown.length) errors.push(`node "${n.id}": unknown checks ${JSON.stringify(unknown)} (available: ${offered.checks.join(', ')})`);
+      }
+    }
+  }
+  if (errors.length === 0 && writers.length > 0) {
+    const spec: GraphSpec = { nodes: nodes.map(({ id, dependsOn }) => ({ id, dependsOn })) };
+    const anc = ancestorsOf(spec);
+    const verifiers = nodes.filter((n) => n.checks?.length);
+    for (const w of writers) {
+      if (!verifiers.some((v) => anc.get(v.id)?.has(w.id))) {
+        errors.push(`write node "${w.id}" has no verify node with checks depending on it`);
+      }
+    }
+  }
+  return errors;
+}
+
+/** Write-node pairs the scheduler will serialize (overlapping scopes, no
+ *  dependency between them) — for hosts to show before running. */
+export function proposalWriteConflicts(nodes: ProposalNode[]): Array<[string, string]> {
+  return writeConflicts({
+    nodes: nodes.map((n) => ({ id: n.id, dependsOn: n.dependsOn, envelope: n.writes ? { writeScope: n.writes } : undefined })),
+  });
 }
 
 /** First ```json fence, else the first balanced top-level {...}. */
@@ -203,6 +308,11 @@ export interface MaterializeOptions {
   /** Host-owned model assignment per node (modelTier.ts). Absent = every
    *  node runs on the session model, as before. */
   modelFor?: (node: ProposalNode) => NodeModelAssignment | undefined;
+  /** Contract retries for write nodes (capped by MAX_CONTRACT_RETRIES).
+   *  Default 1: one more attempt with the violations, then stop and report. */
+  writeRetries?: number;
+  /** Protected paths for write nodes. Default DEFAULT_PROTECTED_PATHS. */
+  protectedPaths?: readonly string[];
 }
 
 /** Turn a validated graph proposal into a runnable spec + executor map. */
@@ -213,16 +323,40 @@ export function materializeProposal(
   if (proposal.kind !== 'graph' || !proposal.nodes || proposal.nodes.length === 0) {
     throw new Error('materializeProposal: only graph proposals with nodes can be materialized');
   }
-  const specNodes: GraphNodeSpec[] = proposal.nodes.map((n) => ({
-    id: n.id,
-    label: n.label ?? n.id,
-    dependsOn: n.dependsOn,
-    envelope: opts.envelopeFor(n),
-    ...(opts.modelFor ? withModel(opts.modelFor(n)) : {}),
+  const specNodes: GraphNodeSpec[] = proposal.nodes.map((n) => {
+    const hostEnvelope = opts.envelopeFor(n);
+    const write = !!n.writes?.length;
+    // The scope comes from the proposal, but only inside a host envelope:
+    // the host's allowTools still decide whether edit tools exist at all.
+    const envelope: NodeEnvelope | undefined = write
+      ? {
+          ...(hostEnvelope ?? {}),
+          writeScope: [...n.writes!],
+          protectedPaths: [...(hostEnvelope?.protectedPaths ?? opts.protectedPaths ?? DEFAULT_PROTECTED_PATHS)],
+        }
+      : hostEnvelope;
     // Every planned node must actually produce something — silence is the
-    // graph version of a claim without work.
-    contract: { outputNonEmpty: true },
-  }));
+    // graph version of a claim without work. Write nodes also keep to their
+    // scope and off gate files; verify nodes must pass their checks.
+    const contract: CompletionContract = { outputNonEmpty: true };
+    if (write) {
+      // A write node that changed nothing has not done its job (or claims
+      // work it did not do): it needs at least one landed edit.
+      contract.requireEvidence = [{ kind: 'file-changed' }];
+      contract.diffWithinScope = true;
+      contract.noProtectedChanges = true;
+    }
+    if (n.checks?.length) contract.checks = [...n.checks];
+    return {
+      id: n.id,
+      label: n.label ?? n.id,
+      dependsOn: n.dependsOn,
+      envelope,
+      contract,
+      ...(opts.modelFor ? withModel(opts.modelFor(n)) : {}),
+      ...(write ? { retry: { max: opts.writeRetries ?? 1 } } : {}),
+    };
+  });
   const executors: Record<string, NodeExecutor> = {};
   for (const n of proposal.nodes) executors[n.id] = opts.makeExecutor(n);
   return { spec: { nodes: specNodes }, executors };

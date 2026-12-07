@@ -43,6 +43,15 @@ export interface CompletionContract {
   /** Regex source the (stringified) output must match (flags: 's'). */
   outputMatches?: string;
   requireEvidence?: EvidenceRequirement[];
+  /** Write contract: every file the node changed is inside its envelope's
+   *  writeScope. */
+  diffWithinScope?: boolean;
+  /** Write contract: the node changed no protected (gate) file. */
+  noProtectedChanges?: boolean;
+  /** Host-named checks (e.g. "tests", "typecheck") that must pass after the
+   *  node's work. The host's `runChecks` runs them; names only, never
+   *  commands — the host decides what each name runs. */
+  checks?: string[];
 }
 
 /** Per-node capability envelope (Phase 6) — declarative tool-name bounds.
@@ -53,6 +62,13 @@ export interface CompletionContract {
 export interface NodeEnvelope {
   allowTools?: string[];
   denyTools?: string[];
+  /** Workspace-relative path globs this node may change (writes.ts). When
+   *  present, every edit-tool call must target paths inside it — narrowing
+   *  only: tools still need allowTools and the host gate. Two nodes with
+   *  overlapping scopes never run at the same time. */
+  writeScope?: string[];
+  /** Path globs no edit may touch (gate files; DEFAULT_PROTECTED_PATHS). */
+  protectedPaths?: string[];
 }
 
 /** One node in the DAG. */
@@ -71,6 +87,10 @@ export interface GraphNodeSpec {
    *  always inside policy. Absent = the session model. Not part of the
    *  fingerprint: resuming with a different model is a legitimate retry. */
   model?: NodeModelAssignment;
+  /** Bounded retry when the node's CONTRACT fails (not when it throws):
+   *  the executor re-runs with the violations in its context. Capped at
+   *  MAX_CONTRACT_RETRIES whatever this says. */
+  retry?: { max: number };
 }
 
 export interface GraphSpec {
@@ -103,6 +123,11 @@ export interface NodeResult {
   startedAt?: number;
   endedAt?: number;
   durationMs?: number;
+  /** Write nodes: the files this node changed and their hashes afterwards
+   *  (null = deleted). Resume compares them to re-verify instead of re-run. */
+  writes?: Array<{ path: string; hash: string | null }>;
+  /** How many times the executor ran (1 + contract retries). */
+  attempts?: number;
 }
 
 export type GraphRunStatus = 'completed' | 'failed' | 'cancelled';
@@ -155,6 +180,13 @@ export interface NodeRunContext {
   /** The node's model assignment, threaded from its spec. Loop-wrapped
    *  executors hand it to `chatFactory`; absent = the session model. */
   model?: NodeModelAssignment;
+  /** 1 on the first run; 2+ on a contract retry. */
+  attempt?: number;
+  /** Set on a retry: why the previous attempt's contract failed. */
+  previousViolations?: string[];
+  /** Set when a resumed run re-runs a node that was in progress when the
+   *  earlier run died: its files may already hold part of its work. */
+  interrupted?: boolean;
 }
 
 export type NodeExecutor = (ctx: NodeRunContext) => Promise<NodeOutcome> | NodeOutcome;
