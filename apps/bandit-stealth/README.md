@@ -155,7 +155,7 @@ One shared permission engine gates every tool call in both hosts, and the active
 Previews in the CLI, still changing:
 
 - **Live-session remote control (`/remote on`).** Registers your running CLI session with Bandit cloud so it can be watched and driven from another surface: your turns mirror up, input sent from the web runs *in the same conversation* on your machine (read-only plan mode by default). `/remote off` stops it; `bandit runner` is the headless sibling that accepts one-shot dispatched tasks.
-- **Graph runs (CLI; on by default, `BANDIT_GRAPH=0` turns them off).** A dependency-graph runtime over the same tool loop. The REPL routes a fresh, read-shaped prompt that splits into independent parts to a graph run on its own; the commands are `bandit graph demo` (two parallel read-only scans → a synthesized brief), `bandit graph plan "<task>"` (the model classifies direct / loop / graph and proposes a DAG — you see it before anything runs; `--run` executes with every node read-only), `bandit graph resume` (checkpointed runs restore finished nodes instantly), and `/graph` in the REPL (`status` · `inspect <node>` · `why <node>` · `retry <node>`). Per-node capability envelopes and completion contracts are enforced by the host, never the model.
+- **Graph runs (CLI; offered, not automatic).** A dependency-graph runtime over the same tool loop. With `graph.autoRoute: offer` (the default) the REPL asks before running a fresh, clearly parallel prompt (four or more independent parts) as a graph, because a graph uses about 4× the tokens of a normal turn; Enter keeps the normal turn. `on` routes every graph-shaped read prompt, `off` never (`BANDIT_GRAPH=1` / `BANDIT_GRAPH=0` override). The commands are `bandit graph demo` (two parallel read-only scans → a synthesized brief), `bandit graph plan "<task>"` (the model classifies direct / loop / graph and proposes a DAG — you see it before anything runs; `--run` executes with every node read-only), `bandit graph resume` (checkpointed runs restore finished nodes instantly), and `/graph` in the REPL (`status` · `inspect <node>` · `why <node>` · `retry <node>`). Per-node capability envelopes and completion contracts are enforced by the host, never the model.
 
 ## MCP — Model Context Protocol, both directions
 
@@ -245,7 +245,7 @@ Install once with `curl -fsSL https://burtson.ai/bandit-stealth-cli/install.sh |
 | `/auto on \| plan \| off` | Permission mode: auto (routine runs unprompted), plan (read-only), ask. **shift+tab** cycles without typing. |
 | `/permissions` | Current mode + session grants + an audit of everything auto mode approved without asking. |
 | `/remote on \| off \| status` | Live-session remote control — mirror this session to the cloud and drive it from another surface (plan-mode default). |
-| `/graph [inspect\|why\|retry <node>]` | Inspect the last graph run: per-node state, evidence, root-cause of blocked nodes, targeted retry (CLI graph runtime, on by default). |
+| `/graph [inspect\|why\|retry <node>]` | Inspect the last graph run: per-node state, evidence, root-cause of blocked nodes, targeted retry (CLI graph runtime). |
 | `/plan <goal>` | Heuristic plan for the goal, then **y/N to run it** — queues the goal for the tool loop. |
 | `/plan-preview on` | Every prompt gets a plan preview + y/N before the model runs. |
 | `/insights` | Generate a self-contained HTML report — cross-repo wins, activity, tool stats, top-touched files, languages, streak, peak day, errors, optional AI summary, mailto share. |
