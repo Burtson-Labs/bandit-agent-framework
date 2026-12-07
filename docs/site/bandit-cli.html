@@ -1157,12 +1157,12 @@ bandit &quot;explain @src/auth/login.ts&quot;        # one-shot with a file ment
 <li><strong><code>qwen3.6:35b</code></strong> — the larger Qwen 3.6 variant stalls in reasoning-only output and ignores the harness’s “act now” nudges. The 27B is the better production pick from this family.</li>
 </ul>
 <p>If you want to test models outside the recommended list, expect the reasoning-only / narrate-but-no-action / partial-completion detectors to fire frequently. Those are signal — they mean the model isn’t a great fit for autonomous agent work.</p>
-<p><strong>Capability dispatch</strong>:</p>
+<p><strong>Capability dispatch</strong> comes from the model’s behaviour profile (<code>@burtson-labs/stealth-core-runtime</code>) and Ollama’s <code>/api/show</code>:</p>
 <ul>
-<li><strong>Native tool calling</strong> — Qwen 3.6, Qwen 2.5 Coder, Llama 3.1+, Devstral, DeepSeek-Coder-V2+. Tool schemas go in Ollama’s <code>tools:</code> field. Saves ~1500–3000 tokens per turn.</li>
-<li><strong>Text-parsing fallback</strong> — Gemma 3/4 and anything else. XML-style tool block lives in the system prompt with the full mitigation stack armed.</li>
+<li><strong>Native tool calling</strong> — Qwen 3 and 3.6, Qwen 2.5 Coder, Gemma 3/4 and the bandit-core models built on them, Kimi. Tool schemas go in Ollama’s <code>tools:</code> field, which saves about 1500–3000 tokens per turn; these profiles fall back to text tools after retryable native-parser or watchdog failures.</li>
+<li><strong>Text tools</strong> — Llama 3.x, DeepSeek-R1, and any model with no profile (the default profile). The XML-style tool block lives in the system prompt with the full mitigation stack armed.</li>
 </ul>
-<p><strong>Behavior profiles</strong> sit beside capability detection. Capabilities answer “can this model do native tools or vision?” Behavior profiles answer “what should the harness do with it?” For example, Qwen 3.6 starts on native tools and degrades to text tools on retryable native-parser/watchdog failures; Gemma-family models use compact text-tool prompting and earlier compaction; unknown models default to serialized text tools. The profile’s <code>context.outputBudgetTokens</code> and <code>reliability.maxParallelTools</code> now directly drive the loop’s heavy-batch serialization and parallel-call cap in both CLI and extension. Inspect the active profile with <code>/profile</code>.</p>
+<p><strong>Behavior profiles</strong> sit beside capability detection. Capabilities answer “can this model do native tools or vision?” Behavior profiles answer “what should the harness do with it?” Of a profile’s fields, these change what the harness does: <code>protocol.*</code> (preferred protocol and fallback), <code>context.outputBudgetTokens</code> and <code>reliability.maxParallelTools</code> (heavy-batch serialization and the parallel-call cap), and <code>prompting.thinking</code> (the thinking default). <code>context.safeInputTokens</code>, <code>context.compaction</code>, <code>prompting.template</code>, <code>prompting.examples</code> and <code>reliability.knownFailureModes</code> are parsed and shown by <code>/profile</code>, but nothing reads them yet. Inspect the active profile with <code>/profile</code>.</p>
 <p>Workspace overrides load from <code>.bandit/model-profiles.json</code>:</p>
 <pre><code class="language-jsonc">{
   &quot;version&quot;: 1,
@@ -1170,11 +1170,11 @@ bandit &quot;explain @src/auth/login.ts&quot;        # one-shot with a file ment
     &quot;my-qwen&quot;: {
       &quot;match&quot;: [&quot;my-qwen:14b&quot;],
       &quot;protocol&quot;: { &quot;preferred&quot;: &quot;text-tools&quot;, &quot;fallback&quot;: null, &quot;envelope&quot;: &quot;xml-json&quot; },
-      &quot;context&quot;: { &quot;safeInputTokens&quot;: 12000, &quot;outputBudgetTokens&quot;: 2048, &quot;compaction&quot;: &quot;early&quot; },
-      &quot;prompting&quot;: { &quot;template&quot;: &quot;qwen-agent&quot;, &quot;examples&quot;: &quot;strict&quot;, &quot;thinking&quot;: &quot;off&quot; },
-      &quot;reliability&quot;: { &quot;maxParallelTools&quot;: 1, &quot;knownFailureModes&quot;: [&quot;custom parser drift&quot;] }
-    }
-  }
+      &quot;context&quot;: { &quot;outputBudgetTokens&quot;: 2048 },
+      &quot;prompting&quot;: { &quot;thinking&quot;: &quot;off&quot; },
+      &quot;reliability&quot;: { &quot;maxParallelTools&quot;: 1 },
+    },
+  },
 }
 </code></pre>
 <p>Any Ollama model works — capabilities auto-detect via <code>/api/show</code>.</p>

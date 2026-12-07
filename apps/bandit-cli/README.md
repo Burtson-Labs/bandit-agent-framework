@@ -208,12 +208,12 @@ Bandit is an autonomous agent harness — it expects the model to discover repo 
 
 If you want to test models outside the recommended list, expect the reasoning-only / narrate-but-no-action / partial-completion detectors to fire frequently. Those are signal — they mean the model isn't a great fit for autonomous agent work.
 
-**Capability dispatch**:
+**Capability dispatch** comes from the model's behaviour profile (`@burtson-labs/stealth-core-runtime`) and Ollama's `/api/show`:
 
-- **Native tool calling** — Qwen 3.6, Qwen 2.5 Coder, Llama 3.1+, Devstral, DeepSeek-Coder-V2+. Tool schemas go in Ollama's `tools:` field. Saves ~1500–3000 tokens per turn.
-- **Text-parsing fallback** — Gemma 3/4 and anything else. XML-style tool block lives in the system prompt with the full mitigation stack armed.
+- **Native tool calling** — Qwen 3 and 3.6, Qwen 2.5 Coder, Gemma 3/4 and the bandit-core models built on them, Kimi. Tool schemas go in Ollama's `tools:` field, which saves about 1500–3000 tokens per turn; these profiles fall back to text tools after retryable native-parser or watchdog failures.
+- **Text tools** — Llama 3.x, DeepSeek-R1, and any model with no profile (the default profile). The XML-style tool block lives in the system prompt with the full mitigation stack armed.
 
-**Behavior profiles** sit beside capability detection. Capabilities answer "can this model do native tools or vision?" Behavior profiles answer "what should the harness do with it?" For example, Qwen 3.6 starts on native tools and degrades to text tools on retryable native-parser/watchdog failures; Gemma-family models use compact text-tool prompting and earlier compaction; unknown models default to serialized text tools. The profile's `context.outputBudgetTokens` and `reliability.maxParallelTools` now directly drive the loop's heavy-batch serialization and parallel-call cap in both CLI and extension. Inspect the active profile with `/profile`.
+**Behavior profiles** sit beside capability detection. Capabilities answer "can this model do native tools or vision?" Behavior profiles answer "what should the harness do with it?" Of a profile's fields, these change what the harness does: `protocol.*` (preferred protocol and fallback), `context.outputBudgetTokens` and `reliability.maxParallelTools` (heavy-batch serialization and the parallel-call cap), and `prompting.thinking` (the thinking default). `context.safeInputTokens`, `context.compaction`, `prompting.template`, `prompting.examples` and `reliability.knownFailureModes` are parsed and shown by `/profile`, but nothing reads them yet. Inspect the active profile with `/profile`.
 
 Workspace overrides load from `.bandit/model-profiles.json`:
 
@@ -224,11 +224,11 @@ Workspace overrides load from `.bandit/model-profiles.json`:
     "my-qwen": {
       "match": ["my-qwen:14b"],
       "protocol": { "preferred": "text-tools", "fallback": null, "envelope": "xml-json" },
-      "context": { "safeInputTokens": 12000, "outputBudgetTokens": 2048, "compaction": "early" },
-      "prompting": { "template": "qwen-agent", "examples": "strict", "thinking": "off" },
-      "reliability": { "maxParallelTools": 1, "knownFailureModes": ["custom parser drift"] }
-    }
-  }
+      "context": { "outputBudgetTokens": 2048 },
+      "prompting": { "thinking": "off" },
+      "reliability": { "maxParallelTools": 1 },
+    },
+  },
 }
 ```
 
