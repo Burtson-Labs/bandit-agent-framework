@@ -212,7 +212,8 @@ export function buildBeforeToolExecute(deps: BeforeToolExecuteDeps): BeforeToolE
       ? `${params.cmd}${params.args ? ' ' + params.args : ''}`.trim()
       : primary;
 
-    // 0. Built-in security guard (opt-in, off by default) — first line of
+    // 0. Built-in security guard (off here unless `security.guard.enabled`;
+    //    the published CLI and the agent runner turn it on by default) — first line of
     // defense against the model footgunning a catastrophic call, before the
     // project's own hooks. No-op unless `security.guard.enabled`.
     const guard = evaluateSecurityGuard({ name, params }, hookSettings.security?.guard, { workspaceRoot });

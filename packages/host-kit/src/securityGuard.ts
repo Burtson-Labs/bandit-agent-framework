@@ -9,16 +9,21 @@
  * footgunning (prompt injection, a hallucinated `rm -rf /`) — NOT a sandbox and
  * NOT protection against a malicious user (who controls the settings).
  *
- * Opt-in, OFF by default (`security.guard.enabled`). Deliberately conservative:
- * every rule targets a pattern that legitimate agent work essentially never
- * produces, so false positives stay rare. Shared by the CLI and the IDE host.
+ * The library default is off: `evaluateSecurityGuard` blocks nothing in this
+ * tier unless `settings.enabled` is true (`security.guard.enabled`). Hosts pick
+ * their own default: the published Bandit CLI (`@burtson-labs/bandit-stealth-cli`)
+ * turns it on unless the setting is `false`, the agent runner always passes
+ * `{ enabled: true }`, and the VS Code extension and this repo's
+ * `apps/bandit-cli` pass the setting through, so it is off there unless set. Deliberately conservative: every rule targets a pattern that legitimate
+ * agent work essentially never produces, so false positives stay rare.
  */
 import * as path from 'path';
 import * as os from 'os';
 import { patchTargets } from './patchTargets';
 
 export interface SecurityGuardSettings {
-  /** Master switch. Off by default. Set in `.bandit/settings.json` (or the
+  /** Master switch. Off unless set (hosts may default it on; see the file
+   *  header). Set in `.bandit/settings.json` (or the
    *  global `~/.bandit/settings.json`) under `security.guard`. */
   enabled?: boolean;
   /** Extra command-substring patterns (regex source) to block, on top of the

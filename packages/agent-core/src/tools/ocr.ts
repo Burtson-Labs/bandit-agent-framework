@@ -9,8 +9,8 @@
  *   Windows → tesseract CLI (PowerShell.Windows.Media.Ocr could be
  *             added later; tesseract covers the common case today).
  *
- * Used by the extension/CLI on bandit-logic turns where a user paste
- * an image. When OCR yields usable text, we inline it into the prompt
+ * Used by the VS Code extension (`apps/bandit-stealth/src/agent/ocrFallback.ts`)
+ * on bandit-logic turns where a user pastes an image; the CLI does not call it. When OCR yields usable text, we inline it into the prompt
  * as an `[Image text (OCR): …]` block and skip the model swap. When
  * OCR returns nothing (diagrams, photos, blurry), we fall back to a
  * vision-capable model for that turn.
