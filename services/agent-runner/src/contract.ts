@@ -27,7 +27,7 @@ export const PROTOCOL_VERSION = 1 as const;
  * silently ignore (e.g. `provider.egress`) must check for it here first —
  * ignoring a security field is not a safe degradation.
  */
-export const RUNNER_CAPABILITIES = ['egress-policy'] as const;
+export const RUNNER_CAPABILITIES = ['egress-policy', 'graph-events', 'graph-policy'] as const;
 
 /** POST /v1/turns request body. */
 export interface TurnRequest {
@@ -46,6 +46,11 @@ export interface TurnRequest {
   provider: TurnProvider;
   /** Optional hard cap on tool-loop iterations. */
   maxIterations?: number;
+  /** The org's managed-policy `graph` section (agent-core GraphPolicy):
+   *  disable graph routing or cap nodes / concurrency / read-only. Watch
+   *  mode only reports (graph:policy). Additive: check `graph-policy` on
+   *  /healthz before relying on it. */
+  graph?: unknown;
 }
 
 /**
@@ -140,8 +145,19 @@ export type RunnerEvent =
       type: 'graph.node';
       taskId: string;
       node: string;
+      label?: string;
       status: 'running' | 'done' | 'failed' | 'skipped';
       summary?: string;
+    }
+  | {
+      /** Graph execution, full fidelity: one agent-core graph:* event
+       *  (graph:plan, graph:policy, node_start…node_result, graph:done) with
+       *  its payload, runId included. Readers fold these with agent-core
+       *  reduceGraphEvent; graph.plan / graph.node remain for older readers. */
+      type: 'graph.event';
+      taskId: string;
+      event: string;
+      data: Record<string, unknown>;
     }
   | {
       type: 'turn.error';

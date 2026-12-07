@@ -91,6 +91,10 @@ export interface GraphTurnHost extends Pick<LoopNodeDeps, 'registry' | 'ctx' | '
   publishTools?: string[];
   /** Appended to a sink node's prompt when it gets `publishTools`. */
   sinkPublishInstruction?: string;
+  /** Host-owned envelope per proposed node. Default: read-only tools for
+   *  every node. Return undefined for "whatever the host gate allows" (a
+   *  write-capable node). Org policy `readOnlyOnly` (enforce) overrides it. */
+  envelopeFor?: (node: ProposalNode) => NodeEnvelope | undefined;
 }
 
 export interface RunGraphTurnOptions {
@@ -245,7 +249,7 @@ export async function runGraphTurn(opts: RunGraphTurnOptions): Promise<GraphTurn
     nodePrompts = Object.fromEntries(proposalNodes.map((n) => [n.id, n.prompt]));
     const built = materializeProposal(parsed.proposal, {
       makeExecutor: (node) => wrapLoopAsNode(loopDeps, defaultNodePrompt(nodePrompts[node.id])),
-      envelopeFor: () => ({ allowTools: host.readOnlyTools }),
+      envelopeFor: host.envelopeFor ?? (() => ({ allowTools: host.readOnlyTools })),
     });
     spec = built.spec;
     executors = built.executors;
@@ -262,7 +266,7 @@ export async function runGraphTurn(opts: RunGraphTurnOptions): Promise<GraphTurn
       ...n,
       envelope: wantsPublish(n.id)
         ? { allowTools: [...host.readOnlyTools, ...publishTools] }
-        : n.envelope ?? { allowTools: host.readOnlyTools },
+        : n.envelope,
     })),
   };
   const requestedConcurrency = opts.defaults?.maxConcurrency ?? GRAPH_POLICY_DEFAULTS.maxConcurrency;

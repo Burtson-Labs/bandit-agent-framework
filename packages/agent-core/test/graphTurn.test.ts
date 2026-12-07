@@ -170,6 +170,17 @@ describe('runGraphTurn', () => {
     expect(watched.violations.map((v) => v.rule)).toEqual(['read-only']);
   });
 
+  it('host envelopeFor can leave a node write-capable; read-only-only (enforce) narrows it back', async () => {
+    const writeHost = { ...fakeHost(JSON.stringify(PLAN)), envelopeFor: (n: { readOnly?: boolean }) => (n.readOnly ? { allowTools: ['read_file'] } : undefined) };
+    const events: Array<[string, any]> = [];
+    const open = await runGraphTurn({ task: 'x', host: writeHost, emitEvent: (t, p) => events.push([t, p]) });
+    expect(open.record?.spec.nodes.find((n) => n.id === 'synth')?.envelope).toBeUndefined();
+    expect(events.find(([t]) => t === 'graph:plan')![1].nodes[2].readOnly).toBe(false);
+    const narrowed = await runGraphTurn({ task: 'x', host: { ...writeHost }, policy: { readOnlyOnly: true, mode: 'enforce' } });
+    expect(narrowed.record?.spec.nodes.find((n) => n.id === 'synth')?.envelope?.allowTools).toEqual(['read_file', 'search_code']);
+    expect(narrowed.violations).toMatchObject([{ rule: 'read-only', nodes: ['synth'] }]);
+  });
+
   it('a failed node skips its dependents; resuming the record re-runs only the unfinished slice', async () => {
     const first = await runGraphTurn({ task: 'x', host: fakeHost(JSON.stringify(PLAN), { failNode: 'Survey area B' }) });
     expect(first.result?.status).toBe('failed');

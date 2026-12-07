@@ -24,15 +24,12 @@ import { realpathSync } from 'node:fs';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import {
-  buildPlannerPrompt,
   classifyGraphShaped,
   createCoreToolRegistry,
   createToolUseLoop,
-  defaultNodePrompt,
-  materializeProposal,
-  parseGraphProposal,
-  runGraph,
-  wrapLoopAsNode,
+  normalizeGraphPolicy,
+  runGraphTurn,
+  type GraphPolicy,
   type ToolExecutionContext,
 } from '@burtson-labs/agent-core';
 import { chatFnFor } from './providers.js';
@@ -44,6 +41,21 @@ import { buildNudgePrompt, decideNudge, maxNudgesFromEnv, type Finding } from '.
 import type { RunnerEvent, TurnRequest } from './contract.js';
 
 const RUNNER_VERSION = '1.0.0';
+
+/** Read/search tools a read-only graph node may use. */
+const RUNNER_READ_ONLY_TOOLS = ['read_file', 'list_files', 'ls', 'find_directory', 'search_code'];
+
+/** Operator-level graph policy (RUNNER_GRAPH_POLICY, JSON) — applies when
+ *  the gateway sends none with the turn. Malformed JSON = no policy. */
+function graphPolicyFromEnv(): GraphPolicy | undefined {
+  const raw = process.env.RUNNER_GRAPH_POLICY;
+  if (!raw) return undefined;
+  try {
+    return normalizeGraphPolicy(JSON.parse(raw));
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Base system prompt for cloud turns.
@@ -527,96 +539,84 @@ export async function runTurn(
   // that fails BEFORE the graph starts falls back to the plain loop —
   // routing must never cost the user a turn. Kill switch: RUNNER_GRAPH=0.
   if (!/^(0|false)$/i.test(process.env.RUNNER_GRAPH ?? '') && classifyGraphShaped(req.prompt).suggestsGraph) {
-    let planned: ReturnType<typeof materializeProposal> | null = null;
-    let proposalNodes: Array<{ id: string; label?: string; dependsOn?: string[]; prompt: string; readOnly?: boolean }> = [];
+    // One shared sequence (agent-core runGraphTurn): plan → org graph
+    // policy → run → answer. Every graph:* event streams up raw as
+    // graph.event (the web folds them with reduceGraphEvent); graph.plan /
+    // graph.node stay for older readers (remote-session page).
+    const policy = normalizeGraphPolicy(req.graph) ?? graphPolicyFromEnv();
+    let turn: Awaited<ReturnType<typeof runGraphTurn>> | null = null;
     try {
-      let plannerText = '';
-      for await (const chunk of chat([{ role: 'user', content: buildPlannerPrompt(req.prompt) }])) {
-        // Leaving the for-await closes the provider stream (its generator's
-        // return path runs), so a cancelled turn stops reading the model
-        // instead of finishing the planner call it no longer needs.
-        if (signal?.aborted) break;
-        plannerText += chunk;
-      }
-      if (signal?.aborted) {
-        emit(cancelledEvent());
-        return;
-      }
-      const parsed = parseGraphProposal(plannerText);
-      if (parsed.ok && parsed.proposal?.kind === 'graph' && (parsed.proposal.nodes?.length ?? 0) > 1) {
-        proposalNodes = parsed.proposal.nodes!;
-        planned = materializeProposal(parsed.proposal, {
-          makeExecutor: (node) =>
-            wrapLoopAsNode(
-              {
-                registry,
-                ctx,
-                chat,
-                systemPrompt: RUNNER_SYSTEM_PROMPT,
-                loopOptions: {
-                  maxIterations: Math.max(4, Math.floor((req.maxIterations ?? 10) / 2)),
-                  nativeTools,
-                  // wrapLoopAsNode composes this with the node's envelope
-                  // gate — envelope first, runner policy second.
-                  beforeToolExecute: toolGate,
-                },
-              },
-              defaultNodePrompt(node.prompt),
-            ),
-          // readOnly hint honored as a tool envelope: read/search only.
-          envelopeFor: (node) =>
-            node.readOnly
-              ? { allowTools: ['read_file', 'list_files', 'ls', 'find_directory', 'search_code'] }
-              : undefined,
-        });
-      }
-    } catch {
-      planned = null; // planner unavailable/rejected — plain loop below
-    }
-
-    if (planned) {
-      emit({
-        type: 'graph.plan',
-        taskId,
-        nodes: planned.spec.nodes.map((n) => ({ id: n.id, label: n.label ?? n.id, dependsOn: n.dependsOn })),
-      });
-      const graphResult = await runGraph(planned.spec, planned.executors, {
-        maxConcurrency: 2,
-        // The scheduler stops launching nodes and hands the same signal to
-        // every running executor, so cancellation reaches the node loops.
+      turn = await runGraphTurn({
+        task: req.prompt,
+        policy,
         signal,
+        host: {
+          registry,
+          ctx,
+          chatFactory: () => chat,
+          systemPrompt: RUNNER_SYSTEM_PROMPT,
+          readOnlyTools: RUNNER_READ_ONLY_TOOLS,
+          // readOnly hint → read/search envelope; other nodes get whatever the
+          // runner's own gate allows (wrapLoopAsNode composes envelope first,
+          // runner policy second).
+          envelopeFor: (node) => (node.readOnly ? { allowTools: RUNNER_READ_ONLY_TOOLS } : undefined),
+          loopOptions: {
+            maxIterations: Math.max(4, Math.floor((req.maxIterations ?? 10) / 2)),
+            nativeTools,
+            beforeToolExecute: toolGate,
+          },
+        },
         emitEvent: (type, payload) => {
           const p = (payload ?? {}) as Record<string, unknown>;
-          const nodeId = String(p.nodeId ?? p.id ?? '');
-          if (type === 'graph:node_start') {
-            emit({ type: 'graph.node', taskId, node: nodeId, status: 'running' });
-          } else if (type === 'graph:node_done') {
-            emit({ type: 'graph.node', taskId, node: nodeId, status: 'done', summary: String(p.summary ?? '').slice(0, 200) });
+          emit({ type: 'graph.event', taskId, event: type, data: p });
+          const node = String(p.id ?? '');
+          const label = typeof p.label === 'string' ? p.label : undefined;
+          if (type === 'graph:plan') {
+            const nodes = Array.isArray(p.nodes) ? (p.nodes as Array<{ id: string; label?: string; dependsOn?: string[] }>) : [];
+            emit({
+              type: 'graph.plan',
+              taskId,
+              nodes: nodes.map((n) => ({ id: n.id, label: n.label ?? n.id, dependsOn: n.dependsOn })),
+            });
+          } else if (type === 'graph:node_start') {
+            emit({ type: 'graph.node', taskId, node, label, status: 'running' });
+          } else if (type === 'graph:node_done' || type === 'graph:node_restored') {
+            emit({ type: 'graph.node', taskId, node, label, status: 'done', summary: String(p.summary ?? '').slice(0, 400) });
           } else if (type === 'graph:node_failed') {
-            emit({ type: 'graph.node', taskId, node: nodeId, status: 'failed', summary: String(p.error ?? p.violations ?? '').slice(0, 200) });
+            emit({ type: 'graph.node', taskId, node, label, status: 'failed', summary: String(p.error ?? '').slice(0, 400) });
           } else if (type === 'graph:node_skipped' || type === 'graph:node_cancelled') {
-            emit({ type: 'graph.node', taskId, node: nodeId, status: 'skipped' });
+            emit({ type: 'graph.node', taskId, node, label, status: 'skipped' });
           }
         },
       });
+    } catch {
+      turn = null; // planner unavailable — plain loop below
+    }
+    if (signal?.aborted) {
+      emit(cancelledEvent());
+      return;
+    }
 
-      const parts: string[] = [];
-      for (const node of planned.spec.nodes) {
-        const r = graphResult.nodes[node.id];
-        if (!r) continue;
-        const body = r.summary ?? (typeof r.output === 'string' ? r.output : '');
-        parts.push(`### ${node.label ?? node.id} — ${r.state}
-${(body ?? '').toString().slice(0, 2000)}`);
-      }
-      const finalText = parts.join('\n\n') || '(graph produced no output)';
-      if (signal?.aborted) {
-        emit(cancelledEvent());
-        return;
+    if (turn?.outcome === 'ran' && turn.result && turn.record) {
+      const graphResult = turn.result;
+      const spec = turn.record.spec;
+      // The sinks' synthesis is the answer; if they produced nothing, show
+      // what each node did so the turn is never silently empty.
+      let finalText = turn.answer;
+      if (!finalText) {
+        finalText =
+          spec.nodes
+            .map((node) => {
+              const r = graphResult.nodes[node.id];
+              const body = r?.summary ?? (typeof r?.output === 'string' ? r.output : r?.error ?? '');
+              return `### ${node.label ?? node.id} — ${r?.state ?? 'pending'}\n${(body ?? '').toString().slice(0, 2000)}`;
+            })
+            .join('\n\n') || '(graph produced no output)';
       }
       emit({ type: 'assistant.delta', taskId, text: finalText });
 
       const failed = Object.values(graphResult.nodes).filter((r) => r.state === 'failed').length;
-      if (graphResult.status === 'failed' && failed === planned.spec.nodes.length) {
+      if (graphResult.status === 'failed' && failed === spec.nodes.length) {
         emit({ type: 'turn.error', taskId, code: 'GRAPH_ALL_NODES_FAILED', message: `all ${failed} nodes failed` });
         return;
       }

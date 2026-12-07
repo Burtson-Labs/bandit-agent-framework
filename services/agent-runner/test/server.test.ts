@@ -139,7 +139,7 @@ describe('auth (SEC-001)', () => {
     const res = await fetch(`${url}/healthz`);
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, protocol: 1, capabilities: ['egress-policy'] });
+    expect(await res.json()).toEqual({ ok: true, protocol: 1, capabilities: ['egress-policy', 'graph-events', 'graph-policy'] });
   });
 
   it('runs unauthenticated when no token is configured (loopback dev mode)', async () => {
