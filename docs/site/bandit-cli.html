@@ -864,7 +864,7 @@ bandit &quot;explain @src/auth/login.ts&quot;        # one-shot with a file ment
 <li><strong>Project memory</strong> — drop a <code>BANDIT.md</code> or <code>CLAUDE.md</code> at your workspace root and it’s auto-loaded into the system prompt</li>
 <li><strong>File + image mentions</strong> — <code>@path</code> auto-inlines files; images are either sent multimodally or OCR’d locally (Apple Vision / tesseract)</li>
 <li><strong>Clipboard paste</strong> — <code>Ctrl+V</code> in the REPL pastes an image straight from your clipboard</li>
-<li><strong>Hooks + security guard</strong> — <code>PreToolUse</code> / <code>PostToolUse</code> / <code>Stop</code> shell hooks (global <code>~/.bandit/settings.json</code> or per-workspace), plus an opt-in built-in guard that blocks catastrophic commands. See <a href="#settings-file--hooks-permissions-security-guard">Settings file</a></li>
+<li><strong>Hooks + security guard</strong> — <code>PreToolUse</code> / <code>PostToolUse</code> / <code>Stop</code> shell hooks (global <code>~/.bandit/settings.json</code> or per-workspace), plus a built-in guard, on by default, that blocks catastrophic commands. See <a href="#settings-file--hooks-permissions-security-guard">Settings file</a></li>
 <li><strong>12 themes</strong> — Stealth Light/Dark, Midnight, Onyx, Charcoal, Dracula, Nord, Tokyo Night, Solarized Dark/Light, Catppuccin Mocha, Sepia. <code>/theme</code> to pick</li>
 <li><strong>Cross-platform</strong> — macOS, Linux, Windows; Windows <code>.cmd</code>/<code>.bat</code> shims (npm/npx/pnpm/tsc) resolved correctly</li>
 <li><strong>Update-aware</strong> — fire-and-forget npm-registry check at boot; <code>update vX.Y.Z available</code> shows in the status bar when a newer CLI is published</li>
@@ -1276,9 +1276,10 @@ bandit &quot;explain @src/auth/login.ts&quot;        # one-shot with a file ment
 </ul>
 <p>The workspace files are <strong>trusted per folder</strong>. Until the folder is trusted they can only narrow Bandit (<code>deny</code>/<code>ask</code> rules, a narrower <code>permissions.mode</code>, <code>offline</code>, extra guard rules); their <code>hooks</code>, <code>permissions.allow</code>, a wider mode and <code>security.guard.enabled: false</code> are ignored. Trust is recorded in <code>~/.bandit/trusted-workspaces.json</code> (<code>{ &quot;trusted&quot;: [&quot;/path/to/project&quot;] }</code>; a trusted folder covers its subfolders) — the VS Code extension writes it from <strong>Bandit Stealth: Trust this folder’s .bandit settings</strong>, or add the folder yourself. <code>BANDIT_TRUST_PROJECT_SETTINGS=1</code> trusts the current workspace for one process, for CI. The global <code>~/.bandit/settings.json</code> is your own file and always applies, and “Always allow” choices you save from a permission prompt keep working in an untrusted folder.</p>
 <pre><code class="language-jsonc">{
-  // Built-in pre-tool security guard. OPT-IN, off by default. Blocks the
-  // handful of tool calls that are almost never legitimate, BEFORE they run —
-  // a safety net against the model footgunning (e.g. a hallucinated rm -rf /).
+  // Built-in pre-tool security guard. On by default (&quot;enabled&quot;: false turns
+  // it off). Blocks the handful of tool calls that are almost never
+  // legitimate, BEFORE they run — a safety net against the model footgunning
+  // (e.g. a hallucinated rm -rf /).
   &quot;security&quot;: {
     &quot;guard&quot;: {
       &quot;enabled&quot;: true,
@@ -1418,7 +1419,7 @@ bandit
 <li><strong>Local-first by default</strong> — with <code>provider=ollama</code>, nothing leaves your machine.</li>
 <li><strong>Approval gate</strong> — all file writes show a unified diff before touching disk (unless <code>BANDIT_AUTO_APPROVE=1</code>).</li>
 <li><strong>Command allowlist</strong> — <code>run_command</code> only executes from an internal allowlist (git, gh, kubectl, helm, brew, standard *nix tools). Arbitrary shell is refused.</li>
-<li><strong>Pre-tool security guard</strong> (opt-in) — enable <code>security.guard</code> in your <a href="#settings-file--hooks-permissions-security-guard">settings file</a> to block catastrophic commands (<code>rm -rf /</code>, <code>curl … | sh</code>, disk wipes, credential exfil, writes to <code>/etc</code> or <code>~/.ssh</code>) before they run. Defense-in-depth against the model, applied in both CLI and IDE.</li>
+<li><strong>Pre-tool security guard</strong> (on by default; <code>security.guard.enabled: false</code> in your <a href="#settings-file--hooks-permissions-security-guard">settings file</a> turns it off) — blocks catastrophic commands (<code>rm -rf /</code>, <code>curl … | sh</code>, disk wipes, credential exfil, writes to <code>/etc</code> or <code>~/.ssh</code>) before they run. Defense-in-depth against the model, applied in both CLI and IDE.</li>
 <li><strong>Custom hooks</strong> — your own <code>PreToolUse</code> shell scripts can veto any tool call; configure globally (<code>~/.bandit/settings.json</code>) or per-project.</li>
 <li><strong>Secret hygiene</strong> — API keys are redacted in <code>/config</code> output and never logged. The optional <a href="#telemetry-opt-in">telemetry</a> exporter never sends prompt/response text and redacts metadata.</li>
 <li><strong>Local sessions</strong> — stored as JSONL under <code>~/.bandit/sessions/</code>. Inspect at any time.</li>

@@ -1180,10 +1180,13 @@ async function runPrompt(opts: RunOptions): Promise<string> {
       ? `${params.cmd}${params.args ? ' ' + params.args : ''}`
       : primary;
 
-    // 0. Built-in security guard (opt-in, off by default). First line of
-    // defense against the model footgunning a catastrophic command — runs
-    // before the user's own hooks. No-op unless `security.guard.enabled`.
-    const guard = evaluateSecurityGuard({ name, params }, hookSettings.security?.guard, { workspaceRoot: cwd });
+    // 0. Built-in security guard. First line of defense against the model
+    // footgunning a catastrophic command — runs before the user's own hooks.
+    // On by default (as in the published CLI and the agent runner);
+    // `security.guard.enabled: false` turns it off.
+    const configuredGuard = hookSettings.security?.guard;
+    const guardSettings = configuredGuard?.enabled === false ? configuredGuard : { ...configuredGuard, enabled: true };
+    const guard = evaluateSecurityGuard({ name, params }, guardSettings, { workspaceRoot: cwd });
     if (!guard.allow) {
       const reason = `security guard blocked ${guard.reason ?? 'a dangerous call'}`;
       await turnLog?.append({

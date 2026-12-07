@@ -862,7 +862,7 @@ registry.register(buildTaskTool({ /* … */ }));      // task         — spawn 
 <p>They also register the <strong>conversation recall</strong> tools, <code>search_conversations</code> and <code>read_conversation</code> (<code>buildSearchConversationsTool</code>, <code>buildReadConversationTool</code>). They search and read the user’s own Bandit conversations that are synced to their Bandit account, through the gateway’s <code>/api/v1/conversations</code> recall endpoints, so the agent answers from what was actually said rather than from a title. They never see other people’s chats, chats kept local (sync off or a <a href="./glossary.html#local-model" class="glossary-link" title="Glossary">local model</a>), or history from other AI assistants. Like the other cloud tools they ask by default and are not offered offline.</p>
 <hr>
 <h2>Gating</h2>
-<p>Every tool call is checked before it runs: the opt-in <a href="./configuration.html">security guard</a>, then your <code>PreToolUse</code> hooks, then the approval prompt. Any of them can block the call. That gate is the same regardless of who wrote the tool — see <a href="./how-a-turn-works.html">How a turn works</a>.</p>
+<p>Every tool call is checked before it runs: the <a href="./configuration.html">security guard</a> (on by default), then your <code>PreToolUse</code> hooks, then the approval prompt. Any of them can block the call. That gate is the same regardless of who wrote the tool — see <a href="./how-a-turn-works.html">How a turn works</a>.</p>
 <p><strong>Next:</strong> <a href="./writing-a-custom-tool.html">Writing a custom tool</a> · <a href="./skills.html">Skills</a> · <a href="./how-a-turn-works.html">How a turn works</a></p>
 
       <footer class="footer">

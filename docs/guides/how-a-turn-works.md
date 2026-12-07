@@ -20,7 +20,7 @@ build prompt  ──►  model generates  ──►  final answer?  ──► ye
 
 1. **Assemble the prompt.** A capability-aware system prompt + your project [memory](./host-kit.html) (`BANDIT.md` and lazy-loaded topics) + the conversation so far + any [skills](./host-kit.html) the prompt activated.
 2. **The model generates** (streamed token by token). It either writes a final answer or emits one or more **tool calls**.
-3. **Each tool call is gated before it runs** — the opt-in [security guard](./host-kit.html), then your `PreToolUse` hooks, then the approval prompt (unless auto-approved). Any of them can block it.
+3. **Each tool call is gated before it runs** — the [security guard](./host-kit.html) (on by default), then your `PreToolUse` hooks, then the approval prompt (unless auto-approved). Any of them can block it.
 4. **Tools execute** through the environment adapter — `read_file`, `run_command`, `web_search`, your own. Results (and errors) are captured.
 5. **Results feed back** into the conversation, and the loop runs again — so the model can react to what it just learned.
 6. **The turn ends** when the model returns a final answer with no tool calls, or it hits a step/token budget.

@@ -1217,9 +1217,11 @@ Bandit runs the whole agent loop right in the side panel — listing and reading
 <h3>Security guard &amp; hooks</h3>
 <p>Beyond the per-write approval gate, you can lock down what the agent is allowed to do via a <strong>settings file</strong> — read from <code>~/.bandit/settings.json</code> (global, every workspace) and <code>&lt;workspace&gt;/.bandit/settings.json</code> (per-project), merged.</p>
 <pre><code class="language-jsonc">{
-  // Opt-in built-in guard (off by default). Blocks catastrophic tool calls
-  // BEFORE they run — rm -rf /, curl … | sh, disk wipes, fork bombs, writes
-  // to /etc or ~/.ssh, credential exfil. Defense-in-depth against the model.
+  // Built-in guard, on by default (as in the CLI and the agent runner).
+  // Blocks catastrophic tool calls BEFORE they run — rm -rf /, curl … | sh,
+  // disk wipes, fork bombs, writes to /etc or ~/.ssh, credential exfil.
+  // Defense-in-depth against the model. `&quot;enabled&quot;: false` turns it off;
+  // blockCommands / protectPaths add your own rules.
   &quot;security&quot;: { &quot;guard&quot;: { &quot;enabled&quot;: true } },
 
   // Your own shell commands at loop checkpoints — NOT just guardrails. PreToolUse

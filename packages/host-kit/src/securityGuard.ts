@@ -10,20 +10,21 @@
  * NOT protection against a malicious user (who controls the settings).
  *
  * The library default is off: `evaluateSecurityGuard` blocks nothing in this
- * tier unless `settings.enabled` is true (`security.guard.enabled`). Hosts pick
- * their own default: the published Bandit CLI (`@burtson-labs/bandit-stealth-cli`)
- * turns it on unless the setting is `false`, the agent runner always passes
- * `{ enabled: true }`, and the VS Code extension and this repo's
- * `apps/bandit-cli` pass the setting through, so it is off there unless set. Deliberately conservative: every rule targets a pattern that legitimate
- * agent work essentially never produces, so false positives stay rare.
+ * tier unless `settings.enabled` is true (`security.guard.enabled`). Every
+ * Bandit host turns it on by default: the published Bandit CLI
+ * (`@burtson-labs/bandit-stealth-cli`), the VS Code extension and this repo's
+ * `apps/bandit-cli` run it unless the setting is `false`, and the agent runner
+ * always passes `{ enabled: true }`. Deliberately conservative: every rule
+ * targets a pattern that legitimate agent work essentially never produces, so
+ * false positives stay rare.
  */
 import * as path from 'path';
 import * as os from 'os';
 import { patchTargets } from './patchTargets';
 
 export interface SecurityGuardSettings {
-  /** Master switch. Off unless set (hosts may default it on; see the file
-   *  header). Set in `.bandit/settings.json` (or the
+  /** Master switch. The library treats unset as off; every Bandit host
+   *  defaults it on (see the file header). Set in `.bandit/settings.json` (or the
    *  global `~/.bandit/settings.json`) under `security.guard`. */
   enabled?: boolean;
   /** Extra command-substring patterns (regex source) to block, on top of the

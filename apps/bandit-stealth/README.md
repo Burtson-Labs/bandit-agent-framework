@@ -287,9 +287,11 @@ Beyond the per-write approval gate, you can lock down what the agent is allowed 
 
 ```jsonc
 {
-  // Opt-in built-in guard (off by default). Blocks catastrophic tool calls
-  // BEFORE they run — rm -rf /, curl … | sh, disk wipes, fork bombs, writes
-  // to /etc or ~/.ssh, credential exfil. Defense-in-depth against the model.
+  // Built-in guard, on by default (as in the CLI and the agent runner).
+  // Blocks catastrophic tool calls BEFORE they run — rm -rf /, curl … | sh,
+  // disk wipes, fork bombs, writes to /etc or ~/.ssh, credential exfil.
+  // Defense-in-depth against the model. `"enabled": false` turns it off;
+  // blockCommands / protectPaths add your own rules.
   "security": { "guard": { "enabled": true } },
 
   // Your own shell commands at loop checkpoints — NOT just guardrails. PreToolUse

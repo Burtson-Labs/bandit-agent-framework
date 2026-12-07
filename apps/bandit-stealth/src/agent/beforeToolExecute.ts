@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import type {
+  SecurityGuardSettings,
   SessionPermissionStore} from '@burtson-labs/host-kit';
 import {
   evaluatePermission,
@@ -173,6 +174,15 @@ export interface BeforeToolExecuteDeps {
  *    retrying with the same params. Loosening the phrasing reintroduces
  *    the loop-on-denial regression caught in v1.7.34x testing.
  */
+/** The security guard settings with this host's default applied: on unless
+ *  `security.guard.enabled` is explicitly `false` (the CLI's and the agent
+ *  runner's default; the host-kit library itself defaults to off). */
+export function securityGuardWithDefault(
+  configured: SecurityGuardSettings | undefined
+): SecurityGuardSettings {
+  return configured?.enabled === false ? configured : { ...configured, enabled: true };
+}
+
 export function buildBeforeToolExecute(deps: BeforeToolExecuteDeps): BeforeToolExecute {
   const {
     state,
@@ -212,11 +222,11 @@ export function buildBeforeToolExecute(deps: BeforeToolExecuteDeps): BeforeToolE
       ? `${params.cmd}${params.args ? ' ' + params.args : ''}`.trim()
       : primary;
 
-    // 0. Built-in security guard (off here unless `security.guard.enabled`;
-    //    the published CLI and the agent runner turn it on by default) — first line of
-    // defense against the model footgunning a catastrophic call, before the
-    // project's own hooks. No-op unless `security.guard.enabled`.
-    const guard = evaluateSecurityGuard({ name, params }, hookSettings.security?.guard, { workspaceRoot });
+    // 0. Built-in security guard — first line of defense against the model
+    // footgunning a catastrophic call, before the project's own hooks. On by
+    // default, as in the CLI and the agent runner; `security.guard.enabled:
+    // false` turns it off for a controlled environment.
+    const guard = evaluateSecurityGuard({ name, params }, securityGuardWithDefault(hookSettings.security?.guard), { workspaceRoot });
     if (!guard.allow) {
       const reason = `security guard blocked ${guard.reason ?? 'a dangerous call'}`;
       await turnLog?.append({

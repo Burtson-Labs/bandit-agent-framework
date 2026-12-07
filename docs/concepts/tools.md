@@ -81,6 +81,6 @@ They also register the **conversation recall** tools, `search_conversations` and
 
 ## Gating
 
-Every tool call is checked before it runs: the opt-in [security guard](./configuration.html), then your `PreToolUse` hooks, then the approval prompt. Any of them can block the call. That gate is the same regardless of who wrote the tool — see [How a turn works](./how-a-turn-works.html).
+Every tool call is checked before it runs: the [security guard](./configuration.html) (on by default), then your `PreToolUse` hooks, then the approval prompt. Any of them can block the call. That gate is the same regardless of who wrote the tool — see [How a turn works](./how-a-turn-works.html).
 
 **Next:** [Writing a custom tool](./writing-a-custom-tool.html) · [Skills](./skills.html) · [How a turn works](./how-a-turn-works.html)

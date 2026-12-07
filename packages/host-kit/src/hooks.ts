@@ -58,7 +58,8 @@ export interface IgnoredUntrustedSetting {
 export interface HookSettings {
   hooks?: Partial<Record<HookEvent, HookRule[]>>;
   permissions?: PermissionsBlock;
-  /** Built-in pre-tool security guard (opt-in, off by default). Read under
+  /** Built-in pre-tool security guard (the library treats unset as off;
+   *  every Bandit host defaults it on). Read under
    *  `security.guard`. See securityGuard.ts. */
   security?: { guard?: SecurityGuardSettings };
   /** Offline mode (see offline.ts). Any settings file that sets it to true

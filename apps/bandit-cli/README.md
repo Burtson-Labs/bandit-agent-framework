@@ -81,7 +81,7 @@ That's it. No API keys. No cloud services. The agent reads your code, searches, 
 - **Project memory** — drop a `BANDIT.md` or `CLAUDE.md` at your workspace root and it's auto-loaded into the system prompt
 - **File + image mentions** — `@path` auto-inlines files; images are either sent multimodally or OCR'd locally (Apple Vision / tesseract)
 - **Clipboard paste** — `Ctrl+V` in the REPL pastes an image straight from your clipboard
-- **Hooks + security guard** — `PreToolUse` / `PostToolUse` / `Stop` shell hooks (global `~/.bandit/settings.json` or per-workspace), plus an opt-in built-in guard that blocks catastrophic commands. See [Settings file](#settings-file--hooks-permissions-security-guard)
+- **Hooks + security guard** — `PreToolUse` / `PostToolUse` / `Stop` shell hooks (global `~/.bandit/settings.json` or per-workspace), plus a built-in guard, on by default, that blocks catastrophic commands. See [Settings file](#settings-file--hooks-permissions-security-guard)
 - **12 themes** — Stealth Light/Dark, Midnight, Onyx, Charcoal, Dracula, Nord, Tokyo Night, Solarized Dark/Light, Catppuccin Mocha, Sepia. `/theme` to pick
 - **Cross-platform** — macOS, Linux, Windows; Windows `.cmd`/`.bat` shims (npm/npx/pnpm/tsc) resolved correctly
 - **Update-aware** — fire-and-forget npm-registry check at boot; `update vX.Y.Z available` shows in the status bar when a newer CLI is published
@@ -287,9 +287,10 @@ The workspace files are **trusted per folder**. Until the folder is trusted they
 
 ```jsonc
 {
-  // Built-in pre-tool security guard. OPT-IN, off by default. Blocks the
-  // handful of tool calls that are almost never legitimate, BEFORE they run —
-  // a safety net against the model footgunning (e.g. a hallucinated rm -rf /).
+  // Built-in pre-tool security guard. On by default ("enabled": false turns
+  // it off). Blocks the handful of tool calls that are almost never
+  // legitimate, BEFORE they run — a safety net against the model footgunning
+  // (e.g. a hallucinated rm -rf /).
   "security": {
     "guard": {
       "enabled": true,
@@ -414,7 +415,7 @@ Tear the pod down when you're done. ~$2/hr for an H100 SXM × 15-20 min agent se
 - **Local-first by default** — with `provider=ollama`, nothing leaves your machine.
 - **Approval gate** — all file writes show a unified diff before touching disk (unless `BANDIT_AUTO_APPROVE=1`).
 - **Command allowlist** — `run_command` only executes from an internal allowlist (git, gh, kubectl, helm, brew, standard *nix tools). Arbitrary shell is refused.
-- **Pre-tool security guard** (opt-in) — enable `security.guard` in your [settings file](#settings-file--hooks-permissions-security-guard) to block catastrophic commands (`rm -rf /`, `curl … | sh`, disk wipes, credential exfil, writes to `/etc` or `~/.ssh`) before they run. Defense-in-depth against the model, applied in both CLI and IDE.
+- **Pre-tool security guard** (on by default; `security.guard.enabled: false` in your [settings file](#settings-file--hooks-permissions-security-guard) turns it off) — blocks catastrophic commands (`rm -rf /`, `curl … | sh`, disk wipes, credential exfil, writes to `/etc` or `~/.ssh`) before they run. Defense-in-depth against the model, applied in both CLI and IDE.
 - **Custom hooks** — your own `PreToolUse` shell scripts can veto any tool call; configure globally (`~/.bandit/settings.json`) or per-project.
 - **Secret hygiene** — API keys are redacted in `/config` output and never logged. The optional [telemetry](#telemetry-opt-in) exporter never sends prompt/response text and redacts metadata.
 - **Local sessions** — stored as JSONL under `~/.bandit/sessions/`. Inspect at any time.

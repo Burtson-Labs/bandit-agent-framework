@@ -809,7 +809,7 @@ build prompt  ──►  model generates  ──►  final answer?  ──► ye
 <ol>
 <li><strong>Assemble the prompt.</strong> A capability-aware system prompt + your project <a href="./host-kit.html">memory</a> (<code>BANDIT.md</code> and lazy-loaded topics) + the conversation so far + any <a href="./host-kit.html">skills</a> the prompt activated.</li>
 <li><strong>The model generates</strong> (streamed <a href="./glossary.html#token" class="glossary-link" title="Glossary">token</a> by token). It either writes a final answer or emits one or more <strong>tool calls</strong>.</li>
-<li><strong>Each tool call is gated before it runs</strong> — the opt-in <a href="./host-kit.html">security guard</a>, then your <code>PreToolUse</code> hooks, then the approval prompt (unless auto-approved). Any of them can block it.</li>
+<li><strong>Each tool call is gated before it runs</strong> — the <a href="./host-kit.html">security guard</a> (on by default), then your <code>PreToolUse</code> hooks, then the approval prompt (unless auto-approved). Any of them can block it.</li>
 <li><strong>Tools execute</strong> through the environment adapter — <code>read_file</code>, <code>run_command</code>, <code>web_search</code>, your own. Results (and errors) are captured.</li>
 <li><strong>Results feed back</strong> into the conversation, and the loop runs again — so the model can react to what it just learned.</li>
 <li><strong>The turn ends</strong> when the model returns a final answer with no tool calls, or it hits a step/token budget.</li>

@@ -63,7 +63,7 @@ vi.mock('@burtson-labs/host-kit', async (importOriginal) => {
 });
 
 import { SessionPermissionStore, AutoApprovalLedger, type HookSettings } from '@burtson-labs/host-kit';
-import { buildBeforeToolExecute, type BeforeToolExecuteDeps } from '../../src/agent/beforeToolExecute';
+import { buildBeforeToolExecute, securityGuardWithDefault, type BeforeToolExecuteDeps } from '../../src/agent/beforeToolExecute';
 import type { PermissionGateService } from '../../src/provider/services/permissionGateService';
 
 interface FakeGate {
@@ -130,7 +130,13 @@ function makeDeps(overrides: Partial<BeforeToolExecuteDeps> = {}): BeforeToolExe
     assistantEntry: makeEntry(),
     permissionGate: gate.service,
     permissionStore: new SessionPermissionStore(),
-    hookSettings: { permissions: { allow: [], deny: [], ask: [] } } as unknown as HookSettings,
+    // These tests pin the later layers (hooks, policy, cards, modes), several
+    // with calls the security guard would stop first; the guard has its own
+    // tests at the end, with the default settings.
+    hookSettings: {
+      permissions: { allow: [], deny: [], ask: [] },
+      security: { guard: { enabled: false } }
+    } as unknown as HookSettings,
     workspaceRoot: '/tmp/ws',
     userGoal: 'do the thing',
     turnLog: null,
@@ -466,5 +472,40 @@ describe('permission modes', () => {
     // Back at the keyboard, the local mode applies again.
     remote = false;
     expect(await before({ name: 'write_file', params: { path: 'foo.ts', content: 'x' } })).toEqual({ allow: true });
+  });
+});
+
+describe('security guard: on by default, as in the CLI and the agent runner', () => {
+  it('blocks a catastrophic command with no security settings at all', async () => {
+    const gate = makeFakeGate();
+    const before = buildBeforeToolExecute(
+      makeDeps({
+        permissionGate: gate.service,
+        hookSettings: { permissions: { allow: [], deny: [], ask: [] } } as unknown as HookSettings
+      })
+    );
+    const r = await before({ name: 'run_command', params: { cmd: 'rm', args: '-rf /' } });
+    expect(r.allow).toBe(false);
+    expect(r.reason).toContain('security guard blocked');
+    expect(gate.callCount()).toBe(0);
+  });
+
+  it('security.guard.enabled: false turns it off', async () => {
+    vscodeMock.permissionMode = 'dangerous';
+    const deps = makeDeps({
+      hookSettings: {
+        permissions: { allow: [], deny: [], ask: [] },
+        security: { guard: { enabled: false } }
+      } as unknown as HookSettings
+    });
+    const before = buildBeforeToolExecute(deps);
+    const r = await before({ name: 'run_command', params: { cmd: 'rm', args: '-rf /' } });
+    expect(r).toEqual({ allow: true });
+  });
+
+  it('keeps the user\'s extra rules when defaulting it on', () => {
+    expect(securityGuardWithDefault(undefined)).toEqual({ enabled: true });
+    expect(securityGuardWithDefault({ blockCommands: ['x'] })).toEqual({ enabled: true, blockCommands: ['x'] });
+    expect(securityGuardWithDefault({ enabled: false })).toEqual({ enabled: false });
   });
 });
