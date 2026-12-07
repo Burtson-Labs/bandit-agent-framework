@@ -20,6 +20,8 @@
  * stream can route graph events to the right card.
  */
 import { runGraph, type RunGraphOptions } from './scheduler';
+import { composeGates, type ToolGate } from './envelopes';
+import { DEFAULT_PROTECTED_PATHS, classifyExternalSideEffect, isWriteNode } from './writes';
 import { defaultNodePrompt, wrapLoopAsNode, type LoopNodeDeps } from './loopNode';
 import { buildPlannerPrompt, materializeProposal, parseGraphProposal, type ProposalNode } from './planner';
 import { wantsArtifactDeliverable } from './routing';
@@ -95,6 +97,54 @@ export interface GraphTurnHost extends Pick<LoopNodeDeps, 'registry' | 'ctx' | '
    *  every node. Return undefined for "whatever the host gate allows" (a
    *  write-capable node). Org policy `readOnlyOnly` (enforce) overrides it. */
   envelopeFor?: (node: ProposalNode) => NodeEnvelope | undefined;
+  /**
+   * Write mode (writes.ts). Hosts pass this only when their `graph.writes`
+   * setting is on; absent = every node stays read-only, as before. The host
+   * also keeps its own permission gate in `loopOptions.beforeToolExecute`:
+   * every node call still passes it. On top of it the engine adds the write
+   * scope envelope and a side-effect gate (push, publish, tag, deploy, send,
+   * MCP tools) that only `confirmSideEffect` can let through.
+   */
+  writes?: GraphTurnWrites;
+}
+
+/** What a host supplies to let graph nodes change files. */
+export interface GraphTurnWrites {
+  /** Check names the host can run; offered to the planner for verify nodes.
+   *  None = writes can't be verified, so none are offered. */
+  checks: string[];
+  /** Runs named checks (through the host's own gate). */
+  runChecks: NonNullable<RunGraphOptions['runChecks']>;
+  /** Content hashes, for write records and re-verifying resume. */
+  hashFiles: NonNullable<RunGraphOptions['hashFiles']>;
+  /** Changed working-tree paths (git status), for the stray-change check. */
+  workspaceChanges?: RunGraphOptions['workspaceChanges'];
+  /** Workspace root (normalizes edit paths). */
+  workspaceRoot: string;
+  /** Tools a write node may use: read tools, edit tools, test tools. */
+  writeTools: string[];
+  /** Gate files no node may change. Default DEFAULT_PROTECTED_PATHS. */
+  protectedPaths?: readonly string[];
+  /** The host's decision on an external side effect from a node — normally
+   *  an approval card. Absent = refused. Must not auto-approve. */
+  confirmSideEffect?: (call: { name: string; params: Record<string, string> }, what: string) => Promise<boolean>;
+  /** Appended guidance for a write node's prompt (its scope etc.). */
+  writeNodePrompt?: (node: { id: string; prompt: string; writes: string[] }) => string;
+  /** Contract retries per write node (capped at MAX_CONTRACT_RETRIES). Default 1. */
+  retries?: number;
+}
+
+/** A gate that refuses external side effects unless the host confirms. */
+export function sideEffectGate(confirm?: GraphTurnWrites['confirmSideEffect']): ToolGate {
+  return async (call) => {
+    const what = classifyExternalSideEffect(call);
+    if (!what) return { allow: true };
+    if (confirm && (await confirm(call, what))) return { allow: true };
+    return {
+      allow: false,
+      reason: `graph node: this ${what}. Inside a graph that needs the user's decision and was not approved — do not retry it; report it as a step for the user.`,
+    };
+  };
 }
 
 export interface RunGraphTurnOptions {
@@ -208,26 +258,52 @@ export async function runGraphTurn(opts: RunGraphTurnOptions): Promise<GraphTurn
   let executors: Record<string, NodeExecutor>;
   let reason: string | undefined;
   const task = opts.resume?.task ?? opts.task;
+  // Write mode is on only when the host supplies it, offers at least one
+  // check, and policy does not hold the run to read-only nodes (enforce).
+  const writes = host.writes && host.writes.checks.length > 0 && !limits.readOnlyOnly ? host.writes : undefined;
   const loopDeps: LoopNodeDeps = {
     registry: host.registry,
     ctx: host.ctx,
     chatFactory: host.chatFactory,
-    loopOptions: host.loopOptions,
+    loopOptions: writes
+      ? {
+          ...(host.loopOptions ?? {}),
+          beforeToolExecute: composeGates(sideEffectGate(writes.confirmSideEffect), host.loopOptions?.beforeToolExecute),
+        }
+      : host.loopOptions,
     systemPrompt: host.systemPrompt,
     coverage: host.coverage,
   };
+  // A verify node (checks, no writes) runs no model turn: its contract is
+  // the host's checks, so it can't talk itself into a pass.
+  const executorFor = (n: { id: string; envelope?: NodeEnvelope; contract?: { checks?: string[] } }): NodeExecutor =>
+    n.contract?.checks?.length && !isWriteNode(n)
+      ? () => ({ output: `checks: ${n.contract!.checks!.join(', ')}`, summary: `ran ${n.contract!.checks!.join(', ')}` })
+      : wrapLoopAsNode(loopDeps, defaultNodePrompt(nodePrompts[n.id] ?? ''));
   if (opts.resume) {
     spec = opts.resume.spec;
     nodePrompts = { ...opts.resume.nodePrompts };
-    executors = Object.fromEntries(
-      spec.nodes.map((n) => [n.id, wrapLoopAsNode(loopDeps, defaultNodePrompt(nodePrompts[n.id] ?? ''))])
-    );
+    const writeRun = spec.nodes.some(isWriteNode) || spec.nodes.some((n) => n.contract?.checks?.length);
+    if (writeRun && !writes) {
+      const why = limits.readOnlyOnly
+        ? 'this run changes files and your organization allows read-only graph nodes only'
+        : 'this run changes files and the host has graph writes off';
+      emit('graph:not_graph', { kind: 'rejected', reason: why });
+      return { ...base, outcome: 'rejected', reason: why, violations: switchViolations };
+    }
+    executors = Object.fromEntries(spec.nodes.map((n) => [n.id, executorFor(n)]));
     // A tightened policy applies on resume too: envelopes re-derive below.
   } else {
     emit('graph:planning', { task });
     const chat = await host.chatFactory();
     let plannerText = '';
-    for await (const chunk of chat([{ role: 'user', content: buildPlannerPrompt(task, { maxNodes: limits.maxNodes }) }])) {
+    const plannerLimits = {
+      maxNodes: limits.maxNodes,
+      ...(writes
+        ? { writes: { checks: writes.checks, protectedPaths: writes.protectedPaths ?? DEFAULT_PROTECTED_PATHS } }
+        : {}),
+    };
+    for await (const chunk of chat([{ role: 'user', content: buildPlannerPrompt(task, plannerLimits) }])) {
       if (opts.signal?.aborted) break;
       plannerText += chunk;
     }
@@ -235,7 +311,7 @@ export async function runGraphTurn(opts: RunGraphTurnOptions): Promise<GraphTurn
       emit('graph:not_graph', { kind: 'cancelled', reason: 'stopped before the plan was ready' });
       return { ...base, outcome: 'not-graph', reason: 'cancelled', violations: switchViolations };
     }
-    const parsed = parseGraphProposal(plannerText, { maxNodes: limits.maxNodes });
+    const parsed = parseGraphProposal(plannerText, plannerLimits);
     if (!parsed.ok || !parsed.proposal) {
       const why = parsed.errors.join('; ');
       emit('graph:not_graph', { kind: 'rejected', reason: why });
@@ -247,13 +323,23 @@ export async function runGraphTurn(opts: RunGraphTurnOptions): Promise<GraphTurn
     }
     reason = parsed.proposal.reason;
     const proposalNodes: ProposalNode[] = parsed.proposal.nodes;
-    nodePrompts = Object.fromEntries(proposalNodes.map((n) => [n.id, n.prompt]));
+    nodePrompts = Object.fromEntries(
+      proposalNodes.map((n) => [
+        n.id,
+        n.writes?.length && writes?.writeNodePrompt
+          ? `${n.prompt}${writes.writeNodePrompt({ id: n.id, prompt: n.prompt, writes: n.writes })}`
+          : n.prompt,
+      ])
+    );
+    const baseEnvelope = host.envelopeFor ?? (() => ({ allowTools: host.readOnlyTools }));
     const built = materializeProposal(parsed.proposal, {
-      makeExecutor: (node) => wrapLoopAsNode(loopDeps, defaultNodePrompt(nodePrompts[node.id])),
-      envelopeFor: host.envelopeFor ?? (() => ({ allowTools: host.readOnlyTools })),
+      makeExecutor: () => () => ({}),
+      envelopeFor: (node) => (node.writes?.length && writes ? { allowTools: writes.writeTools } : baseEnvelope(node)),
+      writeRetries: writes?.retries,
+      protectedPaths: writes?.protectedPaths,
     });
     spec = built.spec;
-    executors = built.executors;
+    executors = Object.fromEntries(spec.nodes.map((n) => [n.id, executorFor(n)]));
   }
 
   // 3 — envelopes. Sinks may publish a shareable page, unless policy says
@@ -265,9 +351,8 @@ export async function runGraphTurn(opts: RunGraphTurnOptions): Promise<GraphTurn
   const requestedSpec: GraphSpec = {
     nodes: spec.nodes.map((n) => ({
       ...n,
-      envelope: wantsPublish(n.id)
-        ? { allowTools: [...host.readOnlyTools, ...publishTools] }
-        : n.envelope,
+      envelope:
+        wantsPublish(n.id) && !isWriteNode(n) ? { allowTools: [...host.readOnlyTools, ...publishTools] } : n.envelope,
     })),
   };
   const requestedConcurrency = opts.defaults?.maxConcurrency ?? GRAPH_POLICY_DEFAULTS.maxConcurrency;
@@ -287,11 +372,12 @@ export async function runGraphTurn(opts: RunGraphTurnOptions): Promise<GraphTurn
   // instruction is only appended when the envelope actually allows it.
   if (!enforceReadOnly && !opts.resume) {
     for (const n of spec.nodes) {
-      if (wantsPublish(n.id) && host.sinkPublishInstruction) nodePrompts[n.id] += host.sinkPublishInstruction;
+      if (wantsPublish(n.id) && !isWriteNode(n) && host.sinkPublishInstruction)
+        nodePrompts[n.id] += host.sinkPublishInstruction;
     }
     // Rebuild the sink executors so they see the appended instruction.
     for (const n of spec.nodes) {
-      if (wantsPublish(n.id)) executors[n.id] = wrapLoopAsNode(loopDeps, defaultNodePrompt(nodePrompts[n.id]));
+      if (wantsPublish(n.id) && !isWriteNode(n)) executors[n.id] = executorFor(n);
     }
   }
   const maxConcurrency = Math.max(1, Math.min(limits.maxConcurrency, requestedConcurrency));
@@ -305,7 +391,8 @@ export async function runGraphTurn(opts: RunGraphTurnOptions): Promise<GraphTurn
     id: n.id,
     label: n.label ?? n.id,
     dependsOn: n.dependsOn ?? [],
-    readOnly: (n.envelope?.allowTools ?? []).every((t) => roSet.has(t)) && Boolean(n.envelope?.allowTools),
+    readOnly:
+      !isWriteNode(n) && (n.envelope?.allowTools ?? []).every((t) => roSet.has(t)) && Boolean(n.envelope?.allowTools),
     prompt: preview(nodePrompts[n.id]),
     contract: n.contract,
     ...(n.model?.model ? { model: n.model.model } : {}),
@@ -362,6 +449,14 @@ export async function runGraphTurn(opts: RunGraphTurnOptions): Promise<GraphTurn
     signal: opts.signal,
     resumeFrom: opts.resume?.checkpoint,
     onCheckpoint,
+    ...(writes
+      ? {
+          runChecks: writes.runChecks,
+          hashFiles: writes.hashFiles,
+          workspaceChanges: writes.workspaceChanges,
+          workspaceRoot: writes.workspaceRoot,
+        }
+      : {}),
     emitEvent: (type, payload) => emit(type, (payload ?? {}) as Record<string, unknown>),
   });
   return {

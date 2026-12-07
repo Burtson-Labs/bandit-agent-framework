@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.120
+
+- `runGraphTurn` write mode: a host passes `GraphTurnHost.writes` (check names, `runChecks`, `hashFiles`, `workspaceChanges`, `workspaceRoot`, the tools a write node may use, optional `confirmSideEffect` and `writeNodePrompt`) only when its `graph.writes` setting is on. The planner is then offered write nodes; write nodes get their scope envelope and write contracts, verify nodes run the host's checks with no model turn, and every node call still passes the host's own gate. An external side effect from a node (push, publish, tag, deploy, send, MCP tool) needs `confirmSideEffect` (`sideEffectGate`); without it the call is refused. Org policy `readOnlyOnly` in enforce mode keeps writes off (watch mode runs and reports). Resuming a write record re-verifies finished writes, and is refused when the host has no write support or policy is read-only only.
+
 ## 1.6.118
 
 - Graph write nodes. `NodeEnvelope.writeScope` (path globs) confines edit tools to those paths and `protectedPaths` (default `DEFAULT_PROTECTED_PATHS`: CI workflows, lint/test/type-check configs, deny/audit policy, `.bandit/`) is never editable; the envelope still only narrows. The scheduler never runs two nodes with overlapping write scopes at the same time (they run one after the other).

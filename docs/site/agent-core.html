@@ -922,7 +922,7 @@ const report = await runtime.report();
 </tr>
 <tr>
 <td><code>src/graph/writes.ts</code></td>
-<td>Write nodes: a write scope of path globs that edit tools must stay inside, protected gate files no node may change (<code>DEFAULT_PROTECTED_PATHS</code>), nodes with overlapping scopes never run at once, write contracts (at least one landed edit, diff within scope, no gate-file changes, host-named <code>checks</code> run on a quiet tree) with a bounded retry (<code>MAX_CONTRACT_RETRIES</code>), per-node file hashes in checkpoints so resume re-verifies finished writes instead of re-running them, and <code>classifyExternalSideEffect</code> for hosts that make pushes, publishes, tags, deploys and sends ask in every mode.</td>
+<td>Write nodes: a write scope of path globs that edit tools must stay inside, protected gate files no node may change (<code>DEFAULT_PROTECTED_PATHS</code>), nodes with overlapping scopes never run at once, write contracts (at least one landed edit, diff within scope, no gate-file changes, host-named <code>checks</code> run on a quiet tree) with a bounded retry (<code>MAX_CONTRACT_RETRIES</code>), per-node file hashes in checkpoints so resume re-verifies finished writes instead of re-running them, and <code>classifyExternalSideEffect</code> for hosts that make pushes, publishes, tags, deploys and sends ask in every mode. <code>runGraphTurn</code> runs write graphs for any host that passes <code>GraphTurnHost.writes</code> (its checks, hashes and gate; side effects need <code>confirmSideEffect</code>).</td>
 </tr>
 </tbody>
 </table>
