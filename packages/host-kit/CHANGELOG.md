@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.84
+
+- Security: permission rules for path tools match the canonical path, never the raw spelling. `evaluatePermission` takes an optional fifth argument (`PermissionPathContext`: workspace root, `fs`, case folding, every target the call touches); `permissionPathContext(call, root)` builds it for Node hosts. Deny and ask rules are tested against every spelling (as given, lexical, real, relative and absolute); allow rules only against the canonical one, so `docs/../security/x` cannot ride `write_file:docs/**`. A deny on any `apply_patch` target denies; an allow must cover every target. `dir/**` deny rules also cover `dir`. Without the context a path tool's primary is still normalised lexically. Fixes `./security/advisories.json` and `./security/../security/audit-policy.json` getting past `write_file:security/**` (CLI 1.7.582).
+- `nodePathFs`, `nodePathCanonOptions`, and re-exports of agent-core's canonicaliser.
+- `patchTargets` uses the shared parser: also `--- a/<path>` (unified-diff deletes), `*** Move to:` and a patch passed as `input`.
+- Security guard: the privileged-config check (`.bandit/settings*.json`, `.vscode/settings.json`, `.vscode/tasks.json`) and the protected-path check compare canonical forms (case folded on macOS/Windows, symlinks followed), check every patch target, and refuse a write that leaves the workspace through a symlink.
+
 ## 0.4.83
 
 - An @-mention at the end of a sentence or inside brackets or quotes attaches its file: `look at @shot.png.`, `(@a.ts)`, `"@a.ts"`, `@a.ts, @b.ts`. Trailing `. , ; : ! ? ) ] } > " ' ` …` were part of the path, so the file was not found and an image was silently not sent. A file whose name really ends in one of them is still found as written.

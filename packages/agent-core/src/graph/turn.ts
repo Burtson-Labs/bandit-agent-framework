@@ -82,7 +82,7 @@ export function parseGraphRunRecord(raw: unknown): { ok: true; record: GraphRunR
 }
 
 /** Everything a host supplies. */
-export interface GraphTurnHost extends Pick<LoopNodeDeps, 'registry' | 'ctx' | 'loopOptions' | 'systemPrompt' | 'coverage'> {
+export interface GraphTurnHost extends Pick<LoopNodeDeps, 'registry' | 'ctx' | 'loopOptions' | 'systemPrompt' | 'coverage' | 'pathCanon'> {
   /** Fresh ChatFn per node (gets the node's context, incl. its model
    *  assignment) and once for the planner (no context = session model). */
   chatFactory: (nodeCtx?: NodeRunContext) => ChatFn | Promise<ChatFn>;
@@ -273,6 +273,7 @@ export async function runGraphTurn(opts: RunGraphTurnOptions): Promise<GraphTurn
       : host.loopOptions,
     systemPrompt: host.systemPrompt,
     coverage: host.coverage,
+    pathCanon: host.pathCanon,
   };
   // A verify node (checks, no writes) runs no model turn: its contract is
   // the host's checks, so it can't talk itself into a pass.

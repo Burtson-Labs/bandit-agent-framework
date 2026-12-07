@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.121
+
+- Security: one canonical form for tool paths (`security/pathCanon.ts`: `canonicalizePath`, `denyCandidates`, `allowCandidates`, `normalizePathPattern`, `resolveSymlinks`, `toolPathTargets`). Resolves against the workspace root; folds `./`, `..`, `//` and trailing `/`; Windows backslashes, drive-letter case, `\\?\` prefixes, trailing dots/spaces and `name:stream`; `file://` URLs; `~`; Unicode NFC; case folding on case-insensitive filesystems; and symlinks component by component (dangling links and missing tails included) through a host-supplied `PathFsOps`. Every matcher that compares a path with a rule uses it, so a spelling cannot step around one of them (2026-12-06: `./security/x` and `security/../security/x` walked past a `write_file:security/**` deny rule).
+- Graph write scopes use it: `workspaceRelative`/`checkWriteScope` take optional canonicalisation options (`LoopNodeDeps.pathCanon`, `GraphTurnHost.pathCanon`), so a symlink in a node's scope that leads to a protected gate file or out of the workspace is refused, and mixed case is compared folded where the filesystem ignores case. `editTargets` and the scheduler's stray-change check share the one patch-target parser.
+
 ## 1.6.120
 
 - `runGraphTurn` write mode: a host passes `GraphTurnHost.writes` (check names, `runChecks`, `hashFiles`, `workspaceChanges`, `workspaceRoot`, the tools a write node may use, optional `confirmSideEffect` and `writeNodePrompt`) only when its `graph.writes` setting is on. The planner is then offered write nodes; write nodes get their scope envelope and write contracts, verify nodes run the host's checks with no model turn, and every node call still passes the host's own gate. An external side effect from a node (push, publish, tag, deploy, send, MCP tool) needs `confirmSideEffect` (`sideEffectGate`); without it the call is refused. Org policy `readOnlyOnly` in enforce mode keeps writes off (watch mode runs and reports). Resuming a write record re-verifies finished writes, and is refused when the host has no write support or policy is read-only only.

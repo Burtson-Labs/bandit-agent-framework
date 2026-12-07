@@ -39,6 +39,7 @@ import {
   checkWriteContract,
   isWriteNode,
   matchesAny,
+  workspaceRelative,
   scopesOverlap,
   type FileWrite,
 } from './writes';
@@ -241,7 +242,10 @@ export async function runGraph(
   const strayChanges = async (protectedPaths: readonly string[]): Promise<string[]> => {
     if (!opts.workspaceChanges) return [];
     const current = (await opts.workspaceChanges()) ?? [];
-    const candidates = current.filter((p) => !matchesAny(p, allScopes) || matchesAny(p, protectedPaths));
+    const candidates = current.filter((p) => {
+      const rel = workspaceRelative(p, opts.workspaceRoot) ?? workspaceRelative(p) ?? p;
+      return !matchesAny(rel, allScopes) || matchesAny(rel, protectedPaths);
+    });
     if (candidates.length === 0) return [];
     const hashes = opts.hashFiles ? await opts.hashFiles(candidates) : candidates.map((p) => ({ path: p, hash: '?' }));
     return hashes

@@ -20,6 +20,7 @@
  * can only deny.
  */
 import type { NodeEnvelope } from './types';
+import type { PathCanonOptions } from '../security/pathCanon';
 import { DEFAULT_PROTECTED_PATHS, EDIT_TOOLS, checkWriteScope } from './writes';
 
 /** Same shape the tool loop's beforeToolExecute uses — kept structural so the
@@ -39,7 +40,7 @@ export type ToolGate = (call: { name: string; params: Record<string, string> }) 
  */
 export function envelopeGate(
   envelope: NodeEnvelope | undefined,
-  opts: { workspaceRoot?: string } = {}
+  opts: { workspaceRoot?: string; pathCanon?: Omit<PathCanonOptions, 'workspaceRoot'> } = {}
 ): ToolGate {
   const deny = new Set(envelope?.denyTools ?? []);
   const allow = envelope?.allowTools ? new Set(envelope.allowTools) : null;
@@ -61,7 +62,8 @@ export function envelopeGate(
         call,
         envelope.writeScope,
         envelope.protectedPaths ?? DEFAULT_PROTECTED_PATHS,
-        opts.workspaceRoot
+        opts.workspaceRoot,
+        opts.pathCanon
       );
     }
     return { allow: true };

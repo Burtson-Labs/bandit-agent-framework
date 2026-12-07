@@ -4,6 +4,7 @@ import type {
   SessionPermissionStore} from '@burtson-labs/host-kit';
 import {
   evaluatePermission,
+  permissionPathContext,
   evaluateSecurityGuard,
   mergePolicies,
   persistAllowEntry,
@@ -291,7 +292,16 @@ export function buildBeforeToolExecute(deps: BeforeToolExecuteDeps): BeforeToolE
     const primaryFull = name === 'run_command' && params.cmd
       ? `${params.cmd}${params.args ? ' ' + params.args : ''}`.trim()
       : undefined;
-    const policyDecision = evaluatePermission(name, primary, merged, primaryFull);
+    // Path rules match the canonical path (resolved, `..`/`./` folded, case on
+    // macOS/Windows, symlinks followed, every apply_patch target), never the
+    // raw spelling — `./security/x` could walk past `write_file:security/**`.
+    const policyDecision = evaluatePermission(
+      name,
+      primary,
+      merged,
+      primaryFull,
+      permissionPathContext({ name, params }, workspaceRoot)
+    );
 
     // Mode + risk + policy, resolved by the same shared chain the CLI uses so
     // the two hosts can't drift on precedence — which is exactly what happened

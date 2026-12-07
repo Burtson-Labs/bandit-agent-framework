@@ -26,6 +26,7 @@
  *    re-verifies finished work instead of running it again.
  */
 import type { EvidenceItem, GraphNodeSpec, GraphSpec } from './types';
+import { canonicalizePath, foldPathKey, toolPathTargets, type PathCanonOptions } from '../security/pathCanon';
 
 /** Tools that change files in the workspace. */
 export const EDIT_TOOLS: ReadonlySet<string> = new Set([
@@ -80,29 +81,27 @@ export const DEFAULT_PROTECTED_PATHS: readonly string[] = [
 
 /**
  * Normalize a path to workspace-relative POSIX form, or null when it escapes
- * the workspace (absolute outside the root, `..` above it, `~`).
+ * the workspace (absolute outside the root, `..` above it, `~`, or — with
+ * `canon.fs` — a symlink that leads out). Uses the shared canonicaliser
+ * (security/pathCanon.ts), so a node's scope and the permission rules agree
+ * on which file a spelling names; with `canon.fs` the result is the real
+ * (symlink-resolved) path.
  */
-export function workspaceRelative(p: string, workspaceRoot?: string): string | null {
-  let s = (p ?? '').trim().replace(/\\/g, '/');
-  if (!s || s.startsWith('~')) return null;
-  const root = workspaceRoot ? workspaceRoot.replace(/\\/g, '/').replace(/\/+$/, '') : '';
-  const isAbs = s.startsWith('/') || /^[A-Za-z]:\//.test(s);
-  if (isAbs) {
-    if (!root) return null;
-    const cmp = (x: string) => (/^[A-Za-z]:\//.test(root) ? x.toLowerCase() : x);
-    if (cmp(s) === cmp(root)) return '';
-    if (!cmp(s).startsWith(cmp(root) + '/')) return null;
-    s = s.slice(root.length + 1);
+export function workspaceRelative(p: string, workspaceRoot?: string, canon: Omit<PathCanonOptions, 'workspaceRoot'> = {}): string | null {
+  const s = (p ?? '').trim();
+  if (!s || /^~(?=$|[\\/])/.test(s)) return null;
+  const c = canonicalizePath(s, { ...canon, workspaceRoot });
+  if (!workspaceRoot) {
+    if (c.absolute !== null || c.relative === null || c.relative.startsWith('..')) return null;
+    return c.relative;
   }
-  const out: string[] = [];
-  for (const part of s.split('/')) {
-    if (part === '' || part === '.') continue;
-    if (part === '..') {
-      if (out.length === 0) return null;
-      out.pop();
-    } else out.push(part);
-  }
-  return out.join('/');
+  if (!c.inside) return null;
+  return c.real ? c.real.relative : c.relative;
+}
+
+/** Whether scope comparisons ignore case: the host says, else a drive-letter root does. */
+function scopeCaseInsensitive(canon: Omit<PathCanonOptions, 'workspaceRoot'>, workspaceRoot?: string): boolean {
+  return canon.caseInsensitive ?? /^[A-Za-z]:[\\/]/.test(workspaceRoot ?? '');
 }
 
 const globCache = new Map<string, RegExp>();
@@ -138,8 +137,12 @@ export function globToRegExp(glob: string): RegExp {
 }
 
 /** True when the workspace-relative path matches any of the globs. */
-export function matchesAny(relPath: string, globs: readonly string[] | undefined): boolean {
+export function matchesAny(relPath: string, globs: readonly string[] | undefined, caseInsensitive = false): boolean {
   if (!globs || globs.length === 0) return false;
+  if (caseInsensitive) {
+    const key = foldPathKey(relPath, true);
+    return globs.some((g) => globToRegExp(foldPathKey(g, true)).test(key));
+  }
   return globs.some((g) => globToRegExp(g).test(relPath));
 }
 
@@ -228,24 +231,9 @@ export function editTargets(call: { name: string; params: Record<string, string>
   if (call.name !== 'apply_patch') {
     return params.path ? [params.path] : null;
   }
-  const out = new Set<string>();
-  if (params.path) out.add(params.path);
-  const patch = params.patch ?? '';
-  for (const line of patch.split(/\r?\n/)) {
-    let m = /^\*\*\* (?:Update|Add|Delete) File:\s*(.+?)\s*$/.exec(line);
-    if (m) {
-      out.add(m[1]);
-      continue;
-    }
-    m = /^\*\*\* Move to:\s*(.+?)\s*$/.exec(line);
-    if (m) {
-      out.add(m[1]);
-      continue;
-    }
-    m = /^(?:\+\+\+|---) (?:[ab]\/)?(.+?)(?:\t.*)?\s*$/.exec(line);
-    if (m && m[1] !== '/dev/null') out.add(m[1]);
-  }
-  return out.size > 0 ? [...out] : null;
+  // One patch-target parser for every matcher (security/pathCanon.ts).
+  const out = toolPathTargets('apply_patch', { path: params.path, patch: params.patch ?? '', input: params.input });
+  return out.length > 0 ? out : null;
 }
 
 export interface WriteScopeVerdict {
@@ -263,7 +251,8 @@ export function checkWriteScope(
   call: { name: string; params: Record<string, string> },
   scope: readonly string[],
   protectedPaths: readonly string[],
-  workspaceRoot?: string
+  workspaceRoot?: string,
+  canon: Omit<PathCanonOptions, 'workspaceRoot'> = {}
 ): WriteScopeVerdict {
   if (!EDIT_TOOLS.has(call.name)) return { allow: true };
   const targets = editTargets(call);
@@ -271,17 +260,18 @@ export function checkWriteScope(
     return { allow: false, reason: `node write scope: could not tell which file "${call.name}" changes — name the path explicitly.` };
   }
   for (const t of targets) {
-    const rel = workspaceRelative(t, workspaceRoot);
+    const rel = workspaceRelative(t, workspaceRoot, canon);
+    const ci = scopeCaseInsensitive(canon, workspaceRoot);
     if (rel === null || rel === '') {
       return { allow: false, reason: `node write scope: "${t}" is outside the workspace — this node may only change [${scope.join(', ')}].` };
     }
-    if (matchesAny(rel, protectedPaths)) {
+    if (matchesAny(rel, protectedPaths, ci)) {
       return {
         allow: false,
         reason: `node write scope: "${rel}" configures a quality or security gate; graph nodes never change gate files. Report what you would change instead.`,
       };
     }
-    if (!matchesAny(rel, scope)) {
+    if (!matchesAny(rel, scope, ci)) {
       return {
         allow: false,
         reason: `node write scope: "${rel}" is outside this node's write scope [${scope.join(', ')}]. Another node may own it — change only files in your scope, or report what else needs changing.`,

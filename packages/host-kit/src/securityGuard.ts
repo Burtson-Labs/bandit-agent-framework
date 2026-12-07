@@ -18,9 +18,10 @@
  * targets a pattern that legitimate agent work essentially never produces, so
  * false positives stay rare.
  */
-import * as path from 'path';
 import * as os from 'os';
 import { patchTargets } from './patchTargets';
+import { canonicalizePath, defaultCaseInsensitive, foldPathKey, type CanonicalPath, type PathFsOps } from '@burtson-labs/agent-core';
+import { nodePathFs } from './pathFs';
 
 export interface SecurityGuardSettings {
   /** Master switch. The library treats unset as off; every Bandit host
@@ -37,6 +38,32 @@ export interface SecurityGuardSettings {
 export interface SecurityGuardContext {
   workspaceRoot?: string;
   homeDir?: string;
+  /** Platform whose path rules apply (case folding, Windows spellings). Default: this process's. */
+  platform?: NodeJS.Platform;
+  /** Resolve symlinks through this (default: the real disk; tests pass an in-memory one). */
+  fs?: PathFsOps | null;
+}
+
+/**
+ * Every absolute form of a target — lexical and symlink-resolved — folded for
+ * comparison on case-insensitive filesystems (agent-core pathCanon.ts). The
+ * checks below test all of them, so `.Bandit/Settings.json` on macOS, a
+ * `..` detour or a symlink to a protected file is the protected file.
+ */
+function absoluteForms(rawPath: string, ctx: SecurityGuardContext): { forms: string[]; canon: CanonicalPath } {
+  const platform = ctx.platform ?? process.platform;
+  const canon = canonicalizePath(rawPath.trim(), {
+    workspaceRoot: ctx.workspaceRoot ?? process.cwd(),
+    homeDir: ctx.homeDir ?? os.homedir(),
+    caseInsensitive: defaultCaseInsensitive(platform),
+    windows: platform === 'win32',
+    fs: ctx.fs === null ? undefined : (ctx.fs ?? nodePathFs)
+  });
+  const forms = new Set<string>();
+  for (const f of [canon.absolute, canon.real?.absolute]) {
+    if (f) forms.add(foldPathKey(f, canon.caseInsensitive));
+  }
+  return { forms: [...forms], canon };
 }
 
 export interface SecurityGuardDecision {
@@ -92,17 +119,13 @@ function checkPrivilegedConfigWrite(
   rawPath: string,
   ctx: SecurityGuardContext
 ): SecurityGuardDecision {
-  const home = ctx.homeDir ?? os.homedir();
-  const expanded = rawPath.trim().replace(/^~(?=\/|$)/, home);
-  // Resolve against the workspace so `settings.json`, `./.bandit/settings.json`
-  // and `/abs/proj/.bandit/settings.json` all normalize to the same form and a
-  // relative path can't sneak past a suffix match.
-  const resolved = ctx.workspaceRoot
-    ? path.resolve(ctx.workspaceRoot, expanded)
-    : path.resolve(expanded);
-  const norm = resolved.replace(/\\/g, '/');
+  // Canonical forms: `settings.json`, `./.bandit/settings.json`,
+  // `/abs/proj/.bandit/settings.json`, `.Bandit/Settings.json` on macOS and a
+  // symlink to the file all meet the suffix match.
+  const { forms, canon } = absoluteForms(rawPath, ctx);
   for (const { suffix, what } of PRIVILEGED_CONFIG_SUFFIXES) {
-    if (norm.endsWith(suffix)) {
+    const key = foldPathKey(suffix, canon.caseInsensitive);
+    if (forms.some((f) => f.endsWith(key))) {
       return {
         allow: false,
         rule: 'privileged-config',
@@ -150,7 +173,7 @@ const COMMAND_RULES: CommandRule[] = [
 ];
 
 const SENSITIVE_WRITE_PREFIXES = [
-  '/etc/', '/usr/', '/bin/', '/sbin/', '/boot/', '/sys/', '/proc/', '/dev/', '/root/',
+  '/etc/', '/private/etc/', '/usr/', '/bin/', '/sbin/', '/boot/', '/sys/', '/proc/', '/dev/', '/root/',
   '/System/', '/Library/'
 ];
 const SENSITIVE_WRITE_SUFFIXES = [
@@ -160,30 +183,31 @@ const SENSITIVE_WRITE_SUFFIXES = [
 
 function checkWritePath(rawPath: string, ctx: SecurityGuardContext, extraProtected: string[]): SecurityGuardDecision {
   const home = ctx.homeDir ?? os.homedir();
-  const expanded = rawPath.trim().replace(/^~(?=\/|$)/, home);
-  const norm = expanded.replace(/\\/g, '/');
+  const { forms, canon } = absoluteForms(rawPath, ctx);
+  const fold = (p: string) => foldPathKey(p.replace(/\\/g, '/').replace(/^~(?=\/|$)/, home), canon.caseInsensitive);
 
   for (const prefix of [...SENSITIVE_WRITE_PREFIXES, ...extraProtected]) {
-    if (norm === prefix.replace(/\/$/, '') || norm.startsWith(prefix)) {
+    const key = fold(prefix);
+    const bare = key.replace(/\/$/, '');
+    if (forms.some((f) => f === bare || f.startsWith(key.endsWith('/') ? key : `${key}/`) || f.startsWith(key))) {
       return { allow: false, rule: 'write-sensitive', reason: `writing to a protected system/credential path (${prefix})` };
     }
   }
   for (const suffix of SENSITIVE_WRITE_SUFFIXES) {
-    if (norm.includes(suffix)) {
+    const key = fold(suffix);
+    if (forms.some((f) => f.includes(key) || `${f}/`.endsWith(key))) {
       return { allow: false, rule: 'write-sensitive', reason: `writing to a protected credential path (${suffix})` };
     }
   }
-  // Path traversal outside the workspace (only when we know the root and the
-  // path isn't an unrelated absolute temp path the host already allows).
-  if (ctx.workspaceRoot) {
-    const resolved = path.resolve(ctx.workspaceRoot, expanded);
-    const root = path.resolve(ctx.workspaceRoot);
-    if (resolved !== root && !resolved.startsWith(root + path.sep)) {
-      // Only flag when the original path explicitly traverses up; bare absolute
-      // temp paths (e.g. /tmp/x) aren't the guard's job and the host gates them.
-      if (/(^|\/)\.\.(\/|$)/.test(rawPath)) {
-        return { allow: false, rule: 'write-escape', reason: 'writing outside the workspace root via `..` traversal' };
-      }
+  // Leaving the workspace: by `..` traversal, or through a symlink inside it.
+  // Bare absolute temp paths (e.g. /tmp/x) aren't the guard's job and the
+  // host gates them.
+  if (ctx.workspaceRoot && !canon.inside) {
+    if (canon.escapesViaSymlink) {
+      return { allow: false, rule: 'write-escape', reason: 'writing outside the workspace root through a symlink inside it' };
+    }
+    if (/(^|[\\/])\.\.([\\/]|$)/.test(rawPath)) {
+      return { allow: false, rule: 'write-escape', reason: 'writing outside the workspace root via `..` traversal' };
     }
   }
   return { allow: true };
@@ -232,9 +256,12 @@ export function evaluateSecurityGuard(
     }
 
     if (WRITE_TOOLS.has(name)) {
-      const target = params.path ?? '';
-      if (!target) return { allow: true };
-      return checkWritePath(target, ctx, settings.protectPaths ?? []);
+      // Every target, patch bodies included (patchTargets.ts).
+      for (const target of patchTargets(params)) {
+        const verdict = checkWritePath(target, ctx, settings.protectPaths ?? []);
+        if (!verdict.allow) return verdict;
+      }
+      return { allow: true };
     }
 
     return { allow: true };

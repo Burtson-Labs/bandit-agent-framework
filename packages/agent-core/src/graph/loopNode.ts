@@ -10,6 +10,7 @@ import type { ChatFn, ToolExecutionContext } from '../tools/tool-types';
 import type { ToolRegistry } from '../tools/tool-registry';
 import type { EvidenceItem, NodeExecutor, NodeRunContext, NodeUsage } from './types';
 import { composeGates, envelopeGate } from './envelopes';
+import type { PathCanonOptions } from '../security/pathCanon';
 import { EDIT_TOOLS, editTargets } from './writes';
 import { coverageGaps, coverageRetryPrompt, type CoverageGap, type CoverageOptions } from './coverage';
 
@@ -36,6 +37,10 @@ export interface LoopNodeDeps {
    * are missing. Only applies to executions that have upstream results.
    */
   coverage?: CoverageOptions & { maxRetries?: number };
+  /** How the host canonicalises paths for the write-scope gate: pass `fs`
+   *  (host-kit nodePathFs) to resolve symlinks, and `caseInsensitive` on
+   *  macOS/Windows (security/pathCanon.ts). */
+  pathCanon?: Omit<PathCanonOptions, 'workspaceRoot'>;
 }
 
 /**
@@ -122,7 +127,7 @@ export function wrapLoopAsNode(deps: LoopNodeDeps, buildPrompt: NodePromptBuilde
     // composes with any host-injected gate — envelope first, host policy
     // second, first deny wins. The envelope can only narrow, never widen.
     const composed = composeGates(
-      envelopeGate(nodeCtx.envelope, { workspaceRoot: deps.ctx.workspaceRoot }),
+      envelopeGate(nodeCtx.envelope, { workspaceRoot: deps.ctx.workspaceRoot, pathCanon: deps.pathCanon }),
       loopOptions.beforeToolExecute
     );
     const gate: typeof composed = async (call) => {

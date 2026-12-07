@@ -1,3 +1,5 @@
+import { toolPathTargets } from '@burtson-labs/agent-core';
+
 /**
  * Every path a write-family call could land on.
  *
@@ -11,17 +13,12 @@
  * the two never disagree about what a patch touches.
  */
 export function patchTargets(params: Record<string, string>): string[] {
-  const targets: string[] = [];
-  if (params.path) targets.push(params.path);
-  const patch = params.patch;
-  if (typeof patch === 'string' && patch) {
-    const headerRe = /^(?:\+\+\+\s+(?:b\/)?(.+?)\s*$|\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+?)\s*$)/gm;
-    let m: RegExpExecArray | null;
-    while ((m = headerRe.exec(patch)) !== null) {
-      const p = (m[1] ?? m[2] ?? '').trim();
-      // `/dev/null` is the unified-diff marker for "no such side", not a path.
-      if (p && p !== '/dev/null') targets.push(p);
-    }
-  }
-  return targets;
+  // The shared parser (agent-core security/pathCanon.ts) also reads
+  // `--- a/<path>` (a unified-diff delete names its file only there),
+  // `*** Move to:` and a patch passed as `input`.
+  return toolPathTargets('apply_patch', {
+    path: params.path,
+    patch: params.patch,
+    input: params.input
+  });
 }

@@ -287,8 +287,25 @@ export {
   type BackgroundTaskStatus,
   type BackgroundTaskProgress
 } from './backgroundTasks';
+export { nodePathFs, nodePathCanonOptions, permissionPathContext } from './pathFs';
+export {
+  canonicalizePath,
+  denyCandidates,
+  allowCandidates,
+  normalizePathPattern,
+  resolveSymlinks,
+  foldPathKey,
+  defaultCaseInsensitive,
+  toolPathTargets,
+  PATH_PARAM_KEYS,
+  type CanonicalPath,
+  type PathCanonOptions,
+  type PathFsOps
+} from '@burtson-labs/agent-core';
 export {
   evaluatePermission,
+  PATH_PERMISSION_TOOLS,
+  type PermissionPathContext,
   emptyPolicy,
   mergePolicies,
   SessionPermissionStore,

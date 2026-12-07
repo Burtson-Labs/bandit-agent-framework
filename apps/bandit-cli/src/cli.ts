@@ -143,6 +143,7 @@ import {
   TodoStore,
   SessionPermissionStore,
   evaluatePermission,
+  permissionPathContext,
   mergePolicies,
   openTurnLog,
   previewText,
@@ -1250,7 +1251,7 @@ async function runPrompt(opts: RunOptions): Promise<string> {
     // For run_command the wider form (cmd + args) is what users want
     // their `run_command:git *` / `run_command:rm *` patterns to match
     // against. Other tools get the narrow primary as before.
-    const policyDecision = evaluatePermission(name, primary, merged, primaryFull);
+    const policyDecision = evaluatePermission(name, primary, merged, primaryFull, permissionPathContext({ name, params }, cwd));
 
     // 3. Mode + risk + policy, resolved by the shared chain so the CLI and the
     // extension can't drift on precedence. This is where auto mode lives and
@@ -1336,7 +1337,7 @@ async function runPrompt(opts: RunOptions): Promise<string> {
         const refreshedOutcome = decidePermission({
           mode: permissionMode(),
           risk,
-          policyDecision: evaluatePermission(name, primary, refreshedPolicy, primaryFull)
+          policyDecision: evaluatePermission(name, primary, refreshedPolicy, primaryFull, permissionPathContext({ name, params }, cwd))
         });
         const refreshed = refreshedOutcome.action;
         if (refreshed === 'allow') {

@@ -557,3 +557,35 @@ describe('run view: write events', () => {
     expect(v.nodes[0]).toMatchObject({ state: 'done', writes: [{ path: 'src/a.ts', hash: 'h' }], attempts: 2 });
   });
 });
+
+describe('write scope uses the shared canonical path (2026-12-07)', () => {
+  const call = (path: string) => ({ name: 'write_file', params: { path, content: 'x' } });
+  it('spellings of a protected gate file are refused', () => {
+    for (const p of ['./.github/workflows/ci.yml', 'src/../.github/workflows/ci.yml', '.github\\workflows\\ci.yml']) {
+      expect(checkWriteScope(call(p), ['src/**'], DEFAULT_PROTECTED_PATHS, '/w').allow, p).toBe(false);
+    }
+  });
+  it('mixed case of a protected file is refused on a case-insensitive filesystem', () => {
+    const v = checkWriteScope(call('.GitHub/Workflows/ci.yml'), ['.GitHub/**'], DEFAULT_PROTECTED_PATHS, '/w', { caseInsensitive: true });
+    expect(v.allow).toBe(false);
+    expect(v.reason).toMatch(/gate/);
+  });
+  it('a symlink inside the scope that points at a protected path is refused', () => {
+    const fsOps = {
+      lstat: (p: string) => (p === '/w' || p === '/w/src' || p === '/w/.github' ? ('dir' as const) : p === '/w/src/wf' ? ('symlink' as const) : null),
+      readlink: (p: string) => (p === '/w/src/wf' ? '../.github/workflows' : null)
+    };
+    const v = checkWriteScope(call('src/wf/ci.yml'), ['src/**'], DEFAULT_PROTECTED_PATHS, '/w', { fs: fsOps });
+    expect(v.allow).toBe(false);
+    expect(v.reason).toMatch(/\.github\/workflows\/ci\.yml/);
+  });
+  it('a symlink out of the workspace is outside', () => {
+    const fsOps = {
+      lstat: (p: string) => (p === '/w' || p === '/w/src' ? ('dir' as const) : p === '/w/src/out' ? ('symlink' as const) : null),
+      readlink: (p: string) => (p === '/w/src/out' ? '/etc' : null)
+    };
+    const v = checkWriteScope(call('src/out/passwd'), ['src/**'], DEFAULT_PROTECTED_PATHS, '/w', { fs: fsOps });
+    expect(v.allow).toBe(false);
+    expect(v.reason).toMatch(/outside the workspace/);
+  });
+});

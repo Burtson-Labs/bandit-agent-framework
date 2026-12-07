@@ -71,6 +71,24 @@ export {
   type RedactionResult
 } from './security/secretPatterns';
 
+// One canonical form for tool paths, shared by every matcher that compares a
+// path with a rule (permission rules, managed policy, node write scopes, gate
+// guards), so a spelling cannot step around one of them.
+export {
+  canonicalizePath,
+  denyCandidates,
+  allowCandidates,
+  normalizePathPattern,
+  resolveSymlinks,
+  foldPathKey,
+  defaultCaseInsensitive,
+  toolPathTargets,
+  PATH_PARAM_KEYS,
+  type CanonicalPath,
+  type PathCanonOptions,
+  type PathFsOps
+} from './security/pathCanon';
+
 // Opt-in OTLP telemetry exporter — shared by the CLI and IDE host. Host-agnostic
 // (Web Crypto + global fetch), so the same implementation serves every consumer.
 export {

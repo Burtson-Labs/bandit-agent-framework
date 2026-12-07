@@ -158,7 +158,28 @@ describe('write path protection', () => {
     }
   });
   it('blocks ../ traversal outside the workspace', () => {
-    expect(evaluateSecurityGuard(write('../../../etc/cron.d/x'), ON, { workspaceRoot: '/work/proj' })).toMatchObject({ allow: false, rule: 'write-escape' });
+    expect(evaluateSecurityGuard(write('../../../srv/x'), ON, { workspaceRoot: '/work/proj', fs: null })).toMatchObject({ allow: false, rule: 'write-escape' });
+    // Resolved, the same traversal into /etc is the protected system path.
+    expect(evaluateSecurityGuard(write('../../../etc/cron.d/x'), ON, { workspaceRoot: '/work/proj', fs: null })).toMatchObject({ allow: false, rule: 'write-sensitive' });
+  });
+  it('judges protected paths by the canonical path, not the spelling', () => {
+    const ctx = { workspaceRoot: '/work/proj', homeDir: '/home/u', fs: null, platform: 'linux' as const };
+    for (const p of ['/work/proj/../../etc/passwd', '/usr/./local/bin/x', '//etc//passwd']) {
+      expect(evaluateSecurityGuard(write(p), ON, ctx), p).toMatchObject({ allow: false, rule: 'write-sensitive' });
+    }
+    // Patch bodies are checked too.
+    const patch = { name: 'apply_patch', params: { patch: '*** Begin Patch\n*** Add File: ../../../etc/cron.d/evil\n+x\n*** End Patch' } };
+    expect(evaluateSecurityGuard(patch, ON, ctx)).toMatchObject({ allow: false });
+  });
+  it('privileged config: case and symlink spellings on macOS', () => {
+    const mac = { workspaceRoot: '/work/proj', fs: null, platform: 'darwin' as const };
+    expect(evaluateSecurityGuard(write('.Bandit/Settings.json'), undefined, mac)).toMatchObject({ allow: false, rule: 'privileged-config' });
+    expect(evaluateSecurityGuard(write('./docs/../.bandit/settings.json'), undefined, mac)).toMatchObject({ allow: false, rule: 'privileged-config' });
+    const linkFs = {
+      lstat: (p: string) => (p === '/work/proj/docs' ? ('dir' as const) : p === '/work/proj/docs/s.json' ? ('symlink' as const) : p === '/work' || p === '/work/proj' ? ('dir' as const) : null),
+      readlink: (p: string) => (p === '/work/proj/docs/s.json' ? '../.bandit/settings.json' : null)
+    };
+    expect(evaluateSecurityGuard(write('docs/s.json'), undefined, { workspaceRoot: '/work/proj', fs: linkFs, platform: 'linux' })).toMatchObject({ allow: false, rule: 'privileged-config' });
   });
   it('allows normal in-workspace writes', () => {
     expect(evaluateSecurityGuard(write('src/index.ts'), ON, { workspaceRoot: '/work/proj' }).allow).toBe(true);

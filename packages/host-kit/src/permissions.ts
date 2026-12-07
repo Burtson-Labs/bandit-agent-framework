@@ -36,6 +36,14 @@
  * `routine` calls unprompted, and read-only names stay routine.
  */
 
+import {
+  allowCandidates,
+  canonicalizePath,
+  denyCandidates,
+  normalizePathPattern,
+  type PathCanonOptions
+} from '@burtson-labs/agent-core';
+
 export type PermissionDecision = 'allow' | 'ask' | 'deny';
 
 export interface PermissionPolicy {
@@ -244,6 +252,45 @@ export function mergePolicies(a: PermissionPolicy, b: PermissionPolicy): Permiss
 }
 
 /**
+ * Tools whose primary parameter is a file or directory path. Their rules are
+ * matched on the canonical path (agent-core security/pathCanon.ts), never on
+ * the raw spelling: `./security/x`, `security/../security/x`,
+ * `/abs/ws/security/x`, `security\\x` and — with `fs` — a symlink into
+ * `security/` all meet `write_file:security/**`.
+ */
+export const PATH_PERMISSION_TOOLS: ReadonlySet<string> = new Set([
+  'read_file',
+  'write_file',
+  'apply_edit',
+  'replace_range',
+  'apply_patch',
+  'delete_file',
+  'list_files',
+  'ls',
+  'read_pdf',
+  'find_directory',
+  'move_file',
+  'rename_file',
+  'copy_file',
+  'create_directory',
+  'mkdir',
+  'edit_notebook',
+  'notebook_edit',
+  'view_image'
+]);
+
+/**
+ * How the host canonicalises paths for rule matching. `workspaceRoot` makes
+ * relative and absolute spellings meet; `fs` (nodePathFs) resolves symlinks;
+ * `caseInsensitive` folds case (macOS, Windows). `paths` lists every target
+ * the call touches (an apply_patch body names several; `toolPathTargets`):
+ * a deny on any target denies, an allow must cover every target.
+ */
+export interface PermissionPathContext extends PathCanonOptions {
+  paths?: string[];
+}
+
+/**
  * Evaluate the policy for a tool invocation. Returns the decision.
  *
  * @param toolName     Tool being invoked (e.g. "write_file")
@@ -260,18 +307,39 @@ export function mergePolicies(a: PermissionPolicy, b: PermissionPolicy): Permiss
  *                     omitted (default) only `primary` is consulted —
  *                     preserves the original semantics for callers
  *                     that don't need the wider match.
+ * @param pathCtx      For path tools (PATH_PERMISSION_TOOLS, or any call
+ *                     with `pathCtx.paths`): how to canonicalise. Without
+ *                     it a path tool's primary is still normalised
+ *                     lexically (`./`, `..`, `//`, `\\`); pass the
+ *                     workspace root, `fs` and case folding for the rest.
  */
 export function evaluatePermission(
   toolName: string,
   primary: string,
   policy: PermissionPolicy,
-  primaryFull?: string
+  primaryFull?: string,
+  pathCtx?: PermissionPathContext
 ): PermissionDecision {
+  const targets = pathCtx?.paths?.filter((p) => typeof p === 'string' && p.trim())?.length
+    ? pathCtx.paths!.filter((p) => typeof p === 'string' && p.trim())
+    : PATH_PERMISSION_TOOLS.has(toolName) && primary
+      ? [primary]
+      : null;
+  if (targets) {
+    const canon = targets.map((t) => canonicalizePath(t, pathCtx ?? {}));
+    if (canon.some((c) => matchesPathRule(toolName, denyCandidates(c), policy.deny, c.caseInsensitive, true))) return 'deny';
+    if (canon.every((c) => matchesPathRule(toolName, allowCandidates(c), policy.allow, c.caseInsensitive, false))) return 'allow';
+    if (canon.some((c) => matchesPathRule(toolName, denyCandidates(c), policy.ask, c.caseInsensitive, true))) return 'ask';
+    return defaultDecision(toolName);
+  }
   // Deny has highest precedence — explicit deny wins over explicit allow.
   if (matchesAny(toolName, primary, policy.deny, primaryFull)) return 'deny';
   if (matchesAny(toolName, primary, policy.allow, primaryFull)) return 'allow';
   if (matchesAny(toolName, primary, policy.ask, primaryFull)) return 'ask';
+  return defaultDecision(toolName);
+}
 
+function defaultDecision(toolName: string): PermissionDecision {
   // Default: dangerous tools require explicit permission, read-only are OK.
   // MCP-bridged tools whose names imply they mutate external state
   // (createFilter, trashMessage, modifyMessageLabels, sendEmail, etc.)
@@ -289,6 +357,41 @@ export function evaluatePermission(
   // Anything else — a test runner, a git writer, a subagent, a tool a
   // workspace skill defined — is not known to be read-only, so it asks.
   return 'ask';
+}
+
+/**
+ * Path-rule match: the rule's path is normalised like the candidates
+ * (separators, `./`, case). `protective` (deny/ask) also lets `dir/**`
+ * cover `dir` itself, so deleting or listing the folder is caught too.
+ */
+function matchesPathRule(
+  toolName: string,
+  candidates: string[],
+  patterns: string[],
+  caseInsensitive: boolean,
+  protective: boolean
+): boolean {
+  for (const raw of patterns) {
+    const pattern = raw.trim();
+    if (!pattern) continue;
+    const colon = pattern.indexOf(':');
+    if (colon === -1) {
+      if (pattern === toolName) return true;
+      continue;
+    }
+    if (pattern.slice(0, colon) !== toolName) continue;
+    const arg = normalizePathPattern(pattern.slice(colon + 1), caseInsensitive);
+    const forms = [arg];
+    if (protective) {
+      const base = /^(.*[^/])\/\*\*?$/.exec(arg);
+      if (base) forms.push(base[1]);
+    }
+    for (const form of forms) {
+      const re = globToRegex(form);
+      if (candidates.some((c) => re.test(c))) return true;
+    }
+  }
+  return false;
 }
 
 function matchesAny(
