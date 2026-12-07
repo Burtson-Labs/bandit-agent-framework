@@ -23,7 +23,12 @@ export function tokenizeCommand(line: string): Token[] {
   const n = line.length;
   while (i < n) {
     const ch = line[i];
-    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+    if (ch === '\n' || ch === '\r') {
+      out.push({ kind: 'op', value: ';' });
+      i++;
+      continue;
+    }
+    if (ch === ' ' || ch === '\t') {
       i++;
       continue;
     }
@@ -174,6 +179,43 @@ function argvWrites(argv: string[]): string[] {
   return [];
 }
 
+const POSIX_SHELLS = new Set(['sh', 'bash', 'dash', 'ash', 'zsh', 'ksh', 'mksh']);
+
+/** Literal command arguments are executable syntax, unlike an ordinary quoted argument. */
+function shellScript(argv: string[]): string | undefined {
+  if (!POSIX_SHELLS.has(bin(argv[0] ?? ''))) {
+    return undefined;
+  }
+  let commandString = false;
+  for (let i = 1; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--' || arg === '-') {
+      return commandString ? argv[i + 1] : undefined;
+    }
+    if (!/^[+-]./.test(arg)) {
+      return commandString ? arg : undefined;
+    }
+    if (arg === '--rcfile' || arg === '--init-file') {
+      i++;
+      continue;
+    }
+    if (arg.startsWith('--')) {
+      continue;
+    }
+    // Shells finish parsing options before consuming the -c argument:
+    // `bash -c -- script`, `bash -c -e script`, and `bash -cO extglob script`.
+    // Bash also accepts +c; either form marks a literal command string.
+    const flags = arg.slice(1);
+    if (flags.includes('c')) {
+      commandString = true;
+    }
+    if (/[oO]/.test(flags)) {
+      i++;
+    }
+  }
+  return undefined;
+}
+
 export interface CommandWrites {
   /** Paths the command line writes (as written). */
   targets: string[];
@@ -199,42 +241,54 @@ export function commandWrites(line: string, opts: PathCanonOptions = {}): Comman
         /* not JSON */
       }
     }
-    const tokens = tokenizeCommand(text);
+    const texts = new Set([text]);
     const targets: string[] = [];
-    let argv: string[] = [];
-    const flush = () => {
-      let a = argv;
-      while (a.length && (WRAPPERS.has(bin(a[0])) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(a[0]))) {
-        const w = bin(a[0]);
-        a = a.slice(1);
-        if (w === 'sudo' || w === 'doas' || w === 'env' || w === 'nice' || w === 'ionice') while (a.length && a[0].startsWith('-')) a = a.slice(1);
-      }
-      targets.push(...argvWrites(a));
-      argv = [];
-    };
-    for (let i = 0; i < tokens.length; i++) {
-      const t = tokens[i];
-      if (t.kind === 'op') {
-        if (t.value === '>' || t.value === '>>') {
-          const next = tokens[i + 1];
-          if (next?.kind === 'word') {
-            targets.push(next.value);
-            i++;
+    // Iterating the Set also visits newly discovered scripts. No fixed depth
+    // limit: nesting another `sh -c` must not make a deny rule disappear.
+    for (const command of texts) {
+      const tokens = tokenizeCommand(command);
+      let argv: string[] = [];
+      const flush = () => {
+        let a = argv;
+        while (a.length && (WRAPPERS.has(bin(a[0])) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(a[0]))) {
+          const w = bin(a[0]);
+          a = a.slice(1);
+          if (w === 'sudo' || w === 'doas' || w === 'env' || w === 'nice' || w === 'ionice') {
+            while (a.length && a[0].startsWith('-')) {
+              const takesValue = w === 'env' && (a[0] === '-u' || a[0] === '--unset');
+              a = a.slice(takesValue ? 2 : 1);
+            }
           }
+        }
+        const script = shellScript(a);
+        if (script !== undefined) texts.add(script);
+        targets.push(...argvWrites(a));
+        argv = [];
+      };
+      for (let i = 0; i < tokens.length; i++) {
+        const t = tokens[i];
+        if (t.kind === 'op') {
+          if (t.value === '>' || t.value === '>>') {
+            const next = tokens[i + 1];
+            if (next?.kind === 'word') {
+              targets.push(next.value);
+              i++;
+            }
+            continue;
+          }
+          if (t.value === '<') {
+            i++;
+            continue;
+          }
+          flush();
           continue;
         }
-        if (t.value === '<') {
-          i++;
-          continue;
-        }
-        flush();
-        continue;
+        argv.push(t.value);
       }
-      argv.push(t.value);
+      flush();
     }
-    flush();
     const unique = [...new Set(targets.filter((x) => x && x !== '/dev/null' && x !== '-'))];
-    const variants = new Set<string>();
+    const variants = new Set([...texts].filter((command) => command !== text));
     if (unique.length) {
       const rel: string[] = [];
       const abs: string[] = [];
@@ -243,15 +297,17 @@ export function commandWrites(line: string, opts: PathCanonOptions = {}): Comman
         rel.push(c.relative ?? c.absolute ?? target);
         abs.push(c.absolute ?? c.relative ?? target);
       }
-      const swap = (forms: string[]) => {
-        let out = text;
+      const swap = (command: string, forms: string[]) => {
+        let out = command;
         unique.forEach((target, k) => {
           out = out.split(target).join(forms[k]);
         });
         return out.replace(/(^|\s)'([^'\s]*)'(?=\s|$)/g, '$1$2');
       };
-      variants.add(swap(rel));
-      variants.add(swap(abs));
+      for (const command of texts) {
+        variants.add(swap(command, rel));
+        variants.add(swap(command, abs));
+      }
       variants.delete(text);
     }
     return { targets: unique, variants: [...variants] };

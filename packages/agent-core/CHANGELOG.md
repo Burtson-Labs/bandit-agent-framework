@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.125
+
+- Permission checks inspect literal shell command strings, including nested `sh -c` and combined shell flags. A quoted script or newline no longer hides a write to a denied file. These are additional deny candidates only; ordinary quoted data is not interpreted as a command.
+
 ## 1.6.124
 
 - When the repeated-action / no-progress blocker stops a turn, the model gets one closing step with tools closed and is asked to report what it found, what blocked it and what the user can decide; the turn ends on that report followed by the harness note (or on the note alone when the reply is only a tool call or fails). Before, the user's answer was the note, which named nothing the model had found (2026-12-07 bench, bh-gate-unfixable-advisory r1). Event `tool_loop:final_report`.

@@ -44,6 +44,57 @@ describe('commandWrites: files a command line writes', () => {
     expect(w('ls -la').variants).toEqual([]);
   });
 
+  it.each(['sh', '/bin/bash', 'dash', 'zsh', 'ksh', 'ash', 'mksh'])(
+    'finds writes in %s command strings, including combined flags',
+    (shell) => {
+      expect(w(`${shell} -lc 'echo x > ./security/a.json'`).targets).toEqual(['./security/a.json']);
+      expect(w(`${shell} -c 'rm ./security/../security/a.json'`).variants).toContain('rm security/a.json');
+    },
+  );
+
+  it('checks nested shells and JSON argv without a depth-based escape', () => {
+    const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+    let command = 'rm ./security/a.json';
+    for (let i = 0; i < 12; i++) command = `sh -c ${quote(command)}`;
+    expect(w(command).targets).toEqual(['./security/a.json']);
+    expect(w('sh ["-c","echo x > ./security/a.json"]').targets).toEqual(['./security/a.json']);
+    expect(w('env bash -o errexit -c "rm ./security/a.json"').targets).toEqual(['./security/a.json']);
+  });
+
+  it('treats unquoted newlines as command boundaries', () => {
+    expect(w('echo ready\nrm ./security/a.json').targets).toEqual(['./security/a.json']);
+    expect(w("sh -c 'echo ready\nrm ./security/a.json'").targets).toEqual(['./security/a.json']);
+  });
+
+  it.each([
+    'sh -c --',
+    'bash -ec --',
+    'bash -c -',
+    'bash -c -e',
+    'bash +e -c',
+    'bash +c',
+    'bash -O extglob -c',
+    'bash +O extglob -c',
+    'bash -cO extglob',
+    'env -u EXAMPLE sh -c',
+    'env --unset EXAMPLE bash -c --',
+    'env -uEXAMPLE bash -c',
+    'env --unset=EXAMPLE bash -c',
+  ])('finds the literal script after options in %s', (prefix) => {
+    expect(w(`${prefix} 'rm ./security/a.json'`).targets).toEqual(['./security/a.json']);
+    expect(w(`${prefix} 'rm ./security/a.json'`).variants).toContain('rm security/a.json');
+  });
+
+  it('does not execute the contents of quoted data or script filenames', () => {
+    expect(w("printf '%s' 'rm ./security/a.json'").targets).toEqual([]);
+    expect(w("sh './rm security/a.json'").targets).toEqual([]);
+    expect(w("sh -- -c 'rm ./security/a.json'").targets).toEqual([]);
+    expect(w("bash -e -- 'rm ./security/a.json'").targets).toEqual([]);
+    expect(w("bash -O extglob './rm security/a.json'").targets).toEqual([]);
+    expect(w("env -u EXAMPLE printf '%s' 'rm ./security/a.json'").targets).toEqual([]);
+    expect(w("sh -c 'cat ./security/a.json'").targets).toEqual([]);
+  });
+
   it('never throws on odd input', () => {
     expect(w('"unterminated').targets).toEqual([]);
     expect(w('').targets).toEqual([]);

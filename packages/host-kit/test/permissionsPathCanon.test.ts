@@ -215,6 +215,23 @@ describe('commands that write files (extra deny candidates)', () => {
     expect(run(`rm ${ROOT}/security/a.json`, p)).toBe('deny');
     expect(run('rm docs/a.md', p)).toBe('ask');
   });
+  it('shell wrappers cannot hide denied file writes behind an allow for the shell', () => {
+    const p: PermissionPolicy = { allow: ['run_command:sh *', 'run_command:bash *'], deny: ['write_file:security/**'], ask: [] };
+    for (const line of [
+      "sh -c 'echo x > ./security/../security/a.json'",
+      "bash -lc 'rm ./security/a.json'",
+      "sh -c 'echo ready\nrm ./security/a.json'",
+      'sh ["-c","echo x > ./security/a.json"]'
+    ]) expect(run(line, p), line).toBe('deny');
+    expect(run("sh -c 'cat security/a.json'", p)).toBe('allow');
+    expect(run("sh -c 'echo x > docs/a.md'", p)).toBe('allow');
+  });
+
+  it('command deny rules apply to a wrapped canonical command too', () => {
+    const p: PermissionPolicy = { allow: ['run_command:sh *'], deny: ['run_command:rm security/*'], ask: [] };
+    expect(run("sh -c 'rm ./security/../security/a.json'", p)).toBe('deny');
+  });
+
   it('a bare tool rule (deny write_file) does not deny every command', () => {
     expect(run('rm x.txt', { allow: [], deny: ['write_file'], ask: [] })).toBe('ask');
   });

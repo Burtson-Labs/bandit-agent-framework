@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.88
+
+- File and command deny rules also cover writes inside literal shell command strings through agent-core 1.6.125, even when the shell itself has an allow rule.
+
 ## 0.4.87
 
 - Commands that write files meet deny rules on the canonical path: `run_command` / `watch_command` deny and ask rules are also tested against the command line with its written paths canonicalised (`run_command:rm security/*` stops `rm ./security/../security/x`), and a command writing a file that a `write_file` / `apply_edit` / `apply_patch` / `delete_file` / `replace_range` path rule denies is denied (`echo x > security/../security/x`). Protective only; allow rules are unchanged. `permissionRuleMatches(…, 'deny')` uses the same variants.
