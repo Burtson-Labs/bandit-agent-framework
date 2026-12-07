@@ -29,7 +29,8 @@ const dirs: string[] = [];
 beforeEach(() => {
   env.RUNNER_GRAPH = process.env.RUNNER_GRAPH;
   env.RUNNER_GRAPH_POLICY = process.env.RUNNER_GRAPH_POLICY;
-  delete process.env.RUNNER_GRAPH;
+  // Graph routing is off by default in the runner; these tests turn it on.
+  process.env.RUNNER_GRAPH = '1';
   delete process.env.RUNNER_GRAPH_POLICY;
 });
 afterEach(() => {
@@ -104,5 +105,15 @@ describe('runner graph route', () => {
     expect(view.status).toBe('completed');
     expect(view.policy).toMatchObject({ mode: 'watch', enforced: false });
     expect(view.policy?.violations.map((v) => v.rule)).toEqual(['max-nodes']);
+  });
+});
+
+describe('runner graph routing default', () => {
+  it('is off unless RUNNER_GRAPH=1', async () => {
+    const { runnerGraphEnabled } = await import('../src/turn');
+    expect(runnerGraphEnabled({})).toBe(false);
+    expect(runnerGraphEnabled({ RUNNER_GRAPH: '0' })).toBe(false);
+    expect(runnerGraphEnabled({ RUNNER_GRAPH: '1' })).toBe(true);
+    expect(runnerGraphEnabled({ RUNNER_GRAPH: 'true' })).toBe(true);
   });
 });

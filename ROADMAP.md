@@ -29,9 +29,10 @@ and the building blocks to assemble your own host. Off by default, no phone-home
 - **Graph runtime** — `agent-core/src/graph`: a DAG scheduler with loop-wrapped nodes,
   per-node capability envelopes, completion contracts, a planner, and
   checkpoint/resume. `runGraphTurn` runs a graph turn in any host under the managed
-  policy's `graph` section, and agent-ui's `GraphRunCard` renders it. The CLI and the
-  agent runner route graph-shaped prompts to it by default (`BANDIT_GRAPH=0` /
-  `RUNNER_GRAPH=0` turn that off).
+  policy's `graph` section, and agent-ui's `GraphRunCard` renders it. The CLI offers it
+  for clearly large, parallel prompts (`graph.autoRoute: offer`, the default;
+  `BANDIT_GRAPH=1` routes every graph-shaped prompt, `BANDIT_GRAPH=0` never); the
+  agent runner routes to it only with `RUNNER_GRAPH=1`.
 - **Learned skills** — `agent-core/src/learned-skills`: local `SKILL.md` skills and a
   client for a gateway that stores and searches skills.
 

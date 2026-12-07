@@ -113,7 +113,7 @@ What the runner enforces on its own, regardless of what is in front:
 | `AGENT_RUNNER_EGRESS_ALLOW_PRIVATE` | unset (none) | Comma-separated CIDRs and hostnames a `public-only` (user-supplied) provider endpoint may reach even though they are not public. A hostname entry trusts whatever it resolves to. A malformed CIDR refuses startup. |
 | `AGENT_RUNNER_MAX_NUDGES` | `2` | Reminders a change request gets after ending with no edit and no stated blocker (see above). `0` restores the immediate `NO_CHANGES_FOR_MUTATION`; capped at 5. |
 | `AGENT_RUNNER_NATIVE_TOOLS` | `off` | `off`: every turn uses the text tool channel (Bandit's tool block). `auto`: per model — native tool calling when the model takes tools (Ollama `/api/show` capabilities first, the runtime's capability table when Ollama cannot be asked) and its behavior profile prefers the native envelope; openai-compatible servers go native. The same rule as the desktop IDE and the CLI. `turn.completed.toolChannel` reports which channel ran. A typo refuses startup. |
-| `RUNNER_GRAPH` | enabled | Set `0` to disable graph decomposition and run every turn as a plain loop. |
+| `RUNNER_GRAPH` | off | Set `1` to route graph-shaped prompts to a graph (planner + parallel nodes); off by default since 2026-12-07, because a graph turn costs about 4× the tokens of a plain one. `0` keeps it off. |
 
 ### Logs and correlation
 

@@ -45,6 +45,11 @@ const RUNNER_VERSION = '1.0.0';
 /** Read/search tools a read-only graph node may use. */
 const RUNNER_READ_ONLY_TOOLS = ['read_file', 'list_files', 'ls', 'find_directory', 'search_code'];
 
+/** Graph routing in the runner: off unless RUNNER_GRAPH=1 (or true). */
+export function runnerGraphEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return /^(1|true|on)$/i.test((env.RUNNER_GRAPH ?? '').trim());
+}
+
 /** Operator-level graph policy (RUNNER_GRAPH_POLICY, JSON) — applies when
  *  the gateway sends none with the turn. Malformed JSON = no policy. */
 function graphPolicyFromEnv(): GraphPolicy | undefined {
@@ -537,8 +542,10 @@ export async function runTurn(
   // contract, independent nodes run concurrently, and every lifecycle
   // transition streams up as graph.plan / graph.node events. Anything
   // that fails BEFORE the graph starts falls back to the plain loop —
-  // routing must never cost the user a turn. Kill switch: RUNNER_GRAPH=0.
-  if (!/^(0|false)$/i.test(process.env.RUNNER_GRAPH ?? '') && classifyGraphShaped(req.prompt).suggestsGraph) {
+  // routing must never cost the user a turn. Off by default since
+  // 2026-12-07 (the graph bench: about 4x the tokens of a plain turn and no
+  // better answers); RUNNER_GRAPH=1 turns it on, RUNNER_GRAPH=0 stays off.
+  if (runnerGraphEnabled() && classifyGraphShaped(req.prompt).suggestsGraph) {
     // One shared sequence (agent-core runGraphTurn): plan → org graph
     // policy → run → answer. Every graph:* event streams up raw as
     // graph.event (the web folds them with reduceGraphEvent); graph.plan /
