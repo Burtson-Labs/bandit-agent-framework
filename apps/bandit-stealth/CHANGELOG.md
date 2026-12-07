@@ -2,6 +2,10 @@
 
 All notable changes to **Bandit Stealth** are listed here. Versions follow the extension's own release cadence.
 
+## 1.7.463 (2026-12-06)
+
+- **The security guard is on by default.** The built-in guard that stops a catastrophic tool call before it runs (`rm -rf /` and similar, piping a downloaded script into a shell, disk wipes, credential exfiltration, writes to system and credential paths) used to be off in the extension unless `security.guard.enabled` was set to `true`, while the Bandit CLI and the agent runner ran it by default. It now runs here too unless you set `"security": { "guard": { "enabled": false } }` in `~/.bandit/settings.json` or a trusted workspace's `.bandit/settings.json`; your own `blockCommands` and `protectPaths` still apply.
+
 ## 1.7.462 (2026-11-28)
 
 - **Follow-up prompts start answering sooner on local models.** The start of the prompt (tool list and system prompt) now stays byte-identical from one prompt to the next, so Ollama reuses what it already processed instead of reading the whole conversation again. Three things used to change it every turn: the auto-context block (open editor and changed files, with `banditStealth.autoContextEnabled` on) sat inside the system prompt; skills and their tools were picked from the latest prompt only, so "fix the failing test" then "now explain it" dropped the testing skill; and the skill-writing guide came and went the same way. The auto-context block now rides in a `[Context for this message]` note just before your prompt, and skills, the skill guide and on-mention MCP servers stay on for the rest of the conversation once a prompt triggers them. Cloud providers that bill a repeated prompt start at the cached rate benefit the same way.
