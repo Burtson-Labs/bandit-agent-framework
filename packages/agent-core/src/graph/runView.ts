@@ -173,7 +173,18 @@ export function reduceGraphEvent(view: GraphRunView, type: string, payload?: unk
         startedAt: view.startedAt ?? now,
       };
     case 'graph:node_start':
-      return patchNode(view, id, { state: 'running', startedAt: now, error: undefined, contractViolations: undefined }, label);
+      return patchNode(
+        view,
+        id,
+        {
+          state: 'running',
+          startedAt: now,
+          error: undefined,
+          contractViolations: undefined,
+          ...(typeof p.model === 'string' ? { model: p.model } : {}),
+        },
+        label
+      );
     case 'graph:node_done':
       return patchNode(view, id, { state: 'done', summary: clip(p.summary, 400) }, label);
     case 'graph:node_restored':

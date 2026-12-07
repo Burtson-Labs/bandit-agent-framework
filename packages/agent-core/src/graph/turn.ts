@@ -31,7 +31,9 @@ import {
   type NodeEnvelope,
   type NodeExecutor,
   type NodeResult,
+  type NodeRunContext,
 } from './types';
+import type { ChatFn } from '../tools/tool-types';
 import {
   GRAPH_POLICY_DEFAULTS,
   graphPolicyViolations,
@@ -79,8 +81,9 @@ export function parseGraphRunRecord(raw: unknown): { ok: true; record: GraphRunR
 
 /** Everything a host supplies. */
 export interface GraphTurnHost extends Pick<LoopNodeDeps, 'registry' | 'ctx' | 'loopOptions' | 'systemPrompt'> {
-  /** Fresh ChatFn per node (and once for the planner). */
-  chatFactory: NonNullable<LoopNodeDeps['chatFactory']>;
+  /** Fresh ChatFn per node (gets the node's context, incl. its model
+   *  assignment) and once for the planner (no context = session model). */
+  chatFactory: (nodeCtx?: NodeRunContext) => ChatFn | Promise<ChatFn>;
   /** Tool names a read-only node may use. Must exist in `registry`. */
   readOnlyTools: string[];
   /** Tools the SINK node may add when the deliverable is a shareable page
@@ -300,6 +303,7 @@ export async function runGraphTurn(opts: RunGraphTurnOptions): Promise<GraphTurn
     readOnly: (n.envelope?.allowTools ?? []).every((t) => roSet.has(t)) && Boolean(n.envelope?.allowTools),
     prompt: preview(nodePrompts[n.id]),
     contract: n.contract,
+    ...(n.model?.model ? { model: n.model.model } : {}),
   }));
   emit('graph:plan', { task, reason, nodes: planNodes, maxConcurrency, resumed: Boolean(opts.resume) });
 
