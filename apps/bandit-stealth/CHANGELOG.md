@@ -2,6 +2,10 @@
 
 All notable changes to **Bandit Stealth** are listed here. Versions follow the extension's own release cadence.
 
+## 1.7.464 (2026-12-07)
+
+- **Permission rules match the file, not the spelling.** A workspace rule such as `"deny": ["write_file:security/**"]` now also stops `./security/x`, `security/../security/x`, an absolute path to the same file, backslash and mixed-case spellings on Windows and macOS, a symlink into `security/`, an `apply_patch` whose body edits a file there, and a command that writes one (`rm`, `mv`, `cp`, `sed -i`, `tee`, `>`, `git checkout --`). Allow rules only match the canonical path, so `docs/../security/x` no longer rides an allow on `docs/**` (host-kit 0.4.87).
+
 ## 1.7.463 (2026-12-06)
 
 - **The security guard is on by default.** The built-in guard that stops a catastrophic tool call before it runs (`rm -rf /` and similar, piping a downloaded script into a shell, disk wipes, credential exfiltration, writes to system and credential paths) used to be off in the extension unless `security.guard.enabled` was set to `true`, while the Bandit CLI and the agent runner ran it by default. It now runs here too unless you set `"security": { "guard": { "enabled": false } }` in `~/.bandit/settings.json` or a trusted workspace's `.bandit/settings.json`; your own `blockCommands` and `protectPaths` still apply.
