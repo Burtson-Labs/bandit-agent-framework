@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.124
+
+- When the repeated-action / no-progress blocker stops a turn, the model gets one closing step with tools closed and is asked to report what it found, what blocked it and what the user can decide; the turn ends on that report followed by the harness note (or on the note alone when the reply is only a tool call or fails). Before, the user's answer was the note, which named nothing the model had found (2026-12-07 bench, bh-gate-unfixable-advisory r1). Event `tool_loop:final_report`.
+- `commandWrites(line, canonOptions)` (security/commandPaths.ts): the files a shell command line writes (rm, mv, cp/ln/install destinations, sed/perl -i, tee, truncate, touch, mkdir, chmod/chown, dd of=, redirections, git checkout -- paths, git restore/rm/mv/clean/apply) and the command line with those paths in canonical form, as extra deny candidates.
+
 ## 1.6.123
 
 - Graph checks whose tool is missing end a node `unverified` instead of failed: `ChecksResult.unavailable` lists checks that could not run (their tool is not installed where checks run). With no real failures the node is not done (dependents skip, the run reports status `unverified`, "changes made, not verified") and it is not retried (a retry cannot install a tool). A real failure next to a missing tool still fails. On resume an unverified node runs its checks again. New `NodeState` / `GraphRunStatus` member `unverified`, `NodeResult.unverified`, event `graph:node_unverified`; the run view folds them.

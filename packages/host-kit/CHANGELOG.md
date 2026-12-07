@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.87
+
+- Commands that write files meet deny rules on the canonical path: `run_command` / `watch_command` deny and ask rules are also tested against the command line with its written paths canonicalised (`run_command:rm security/*` stops `rm ./security/../security/x`), and a command writing a file that a `write_file` / `apply_edit` / `apply_patch` / `delete_file` / `replace_range` path rule denies is denied (`echo x > security/../security/x`). Protective only; allow rules are unchanged. `permissionRuleMatches(…, 'deny')` uses the same variants.
+
 ## 0.4.86
 
 - Path rules resolve their own literal folder the way tool paths are resolved (symlinks, `~`, the workspace root): a rule written as `read_file:/tmp/x/*` or `/home/me/notes/*` matches the real path under `/private/tmp/x` or `/System/Volumes/Data/home` on macOS. A link out of the folder still does not match.

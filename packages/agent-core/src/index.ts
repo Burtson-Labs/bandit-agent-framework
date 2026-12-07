@@ -88,6 +88,7 @@ export {
   type PathCanonOptions,
   type PathFsOps
 } from './security/pathCanon';
+export { commandWrites, tokenizeCommand, type CommandWrites } from './security/commandPaths';
 
 // Opt-in OTLP telemetry exporter — shared by the CLI and IDE host. Host-agnostic
 // (Web Crypto + global fetch), so the same implementation serves every consumer.

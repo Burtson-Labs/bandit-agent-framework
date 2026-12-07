@@ -184,3 +184,38 @@ describe('rules written through a symlinked folder', () => {
     }
   });
 });
+
+describe('commands that write files (extra deny candidates)', () => {
+  const ctx = { workspaceRoot: ROOT, caseInsensitive: false };
+  const run = (line: string, policy: PermissionPolicy) => {
+    const [cmd, ...rest] = line.split(' ');
+    return evaluatePermission('run_command', cmd, policy, line, ctx);
+  };
+  it('file deny rules hold against commands writing the same file', () => {
+    for (const line of [
+      'rm ./security/advisories.json',
+      'echo {} > security/../security/audit-policy.json',
+      "sed -i s/a/b/ ./security/audit-policy.json",
+      'cp /tmp/x security/x.json',
+      'mv a security/b',
+      'printf x | tee ./security/a',
+      'git checkout HEAD -- ./security/audit-policy.json',
+    ]) {
+      expect(run(line, deny), line).toBe('deny');
+    }
+  });
+  it('reading the denied folder, or writing elsewhere, is not denied', () => {
+    for (const line of ['cat security/advisories.json', 'cp security/a.json /tmp/a.json', 'echo x > notes.txt', 'git checkout main']) {
+      expect(run(line, deny), line).toBe('ask');
+    }
+  });
+  it('command rules meet the canonical spelling', () => {
+    const p: PermissionPolicy = { allow: [], deny: ['run_command:rm security/*'], ask: [] };
+    expect(run('rm ./security/../security/a.json', p)).toBe('deny');
+    expect(run(`rm ${ROOT}/security/a.json`, p)).toBe('deny');
+    expect(run('rm docs/a.md', p)).toBe('ask');
+  });
+  it('a bare tool rule (deny write_file) does not deny every command', () => {
+    expect(run('rm x.txt', { allow: [], deny: ['write_file'], ask: [] })).toBe('ask');
+  });
+});

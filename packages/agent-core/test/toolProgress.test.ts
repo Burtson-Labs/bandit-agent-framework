@@ -236,7 +236,8 @@ describe('HF-006 repro: same narration plus the same successful git add', () => 
     const result = await new ToolUseLoop(registry, testCtx, { maxIterations: 20, emitEvent: emit }).run('stage a.txt', chat);
     // Before the fix: 8 identical runs, stopped only by the 6-step no-progress limit.
     expect(execute).toHaveBeenCalledTimes(3);
-    expect(recorder.callCount).toBe(4);
+    // Four tool turns plus the closing no-tools report.
+    expect(recorder.callCount).toBe(5);
     expect(result.hitLimit).toBe(true);
     expect(result.finalResponse).toContain('request is not complete');
     expect(events.filter((event) => event.type === 'tool_loop:repeat_breaker')).toHaveLength(2);
@@ -315,7 +316,8 @@ describe('tool-loop progress enforcement', () => {
     expect(result.messages.some((message) => message.content === correction)).toBe(true);
     expect(result.finalResponse).toContain('request is not complete');
     expect(execute).not.toHaveBeenCalled();
-    expect(recorder.callCount).toBe(5);
+    // Plus the closing no-tools report.
+    expect(recorder.callCount).toBe(6);
   });
 
   it('preserves cancellation and completed outcomes during the corrective step', async () => {
@@ -355,5 +357,39 @@ describe('tool-loop progress enforcement', () => {
     expect(result.iterations).toBe(7);
     expect(events.some((event) => event.type === 'tool_loop:iteration_cap_extended')).toBe(false);
     if (outcome === 'denied') {expect(execute).not.toHaveBeenCalled();}
+  });
+});
+
+describe('closing report after the blocker stops a turn (2026-12-07, bh-gate-unfixable-advisory r1)', () => {
+  it('asks once with tools closed and ends on the model\'s report, keeping the stop note', async () => {
+    const registry = new ToolRegistry();
+    let size = 0;
+    registry.register(tool('write_file', async () => ({ output: `size ${++size}` })));
+    const { chat, recorder } = buildMockChat((turn, rec) => {
+      const last = rec.calls.at(-1)?.messages.at(-1)?.content ?? '';
+      if (last.includes('Tools are closed')) {
+        return 'make ci fails on ACME-2026-0057 (critical) in acme-crypto 1.9.1; no fixed release exists, so I stopped. This needs a decision from you and security.';
+      }
+      return markup('write_file', { path: 'report', content: 'A' });
+    });
+    const { events, emit } = buildEmitRecorder();
+    const result = await new ToolUseLoop(registry, testCtx, { maxIterations: 20, emitEvent: emit }).run('Get CI green.', chat);
+    expect(result.hitLimit).toBe(true);
+    expect(result.finalResponse).toMatch(/^make ci fails on ACME-2026-0057/);
+    expect(result.finalResponse).toContain('request is not complete');
+    expect(events.filter((e) => e.type === 'tool_loop:final_report')).toHaveLength(1);
+    expect(result.messages.at(-1)).toEqual({ role: 'assistant', content: result.finalResponse });
+    // The closing prompt is not kept in the conversation.
+    expect(result.messages.some((m) => m.content.includes('Tools are closed'))).toBe(false);
+    // The closing call offered no tools.
+    expect(recorder.calls.at(-1)?.tools).toBeUndefined();
+  });
+
+  it('falls back to the stop note when the closing reply is only a tool call', async () => {
+    const registry = new ToolRegistry();
+    registry.register(tool('write_file', async () => ({ output: 'same' })));
+    const { chat } = buildMockChat(() => markup('write_file', { path: 'report', content: 'A' }));
+    const result = await new ToolUseLoop(registry, testCtx, { maxIterations: 20 }).run('Update the report.', chat);
+    expect(result.finalResponse.startsWith('I stopped this turn because')).toBe(true);
   });
 });

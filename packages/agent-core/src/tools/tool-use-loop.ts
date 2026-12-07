@@ -371,6 +371,53 @@ export class ToolUseLoop {
    * @param systemPrompt Optional base system prompt. Tool definitions are appended to it.
    * @param options Per-call options (emitEvent override, etc.)
    */
+  /**
+   * The closing report after the repeated-action / no-progress blocker stops
+   * a turn: one model call with no tools offered, asked for a plain answer.
+   * Returns '' when the model sends only tool calls, nothing, or the call
+   * fails; the caller then ends on the harness note alone. Never throws.
+   */
+  private async finalReportWithoutTools(
+    chat: ChatFn,
+    messages: ToolLoopMessage[],
+    emit: (type: string, payload?: unknown) => void,
+    iteration: number,
+    signal: AbortSignal | undefined,
+    stopNote: string
+  ): Promise<string> {
+    if (signal?.aborted) return '';
+    const closing: ToolLoopMessage = {
+      role: 'user',
+      content: AUTOMATED_NUDGE_PREFIX + 'Bandit has stopped tool use for this turn: ' + stopNote + ' '
+        + 'Tools are closed. Reply to the user now in plain text, with no tool calls: what you found (name the '
+        + 'specific error, check, file or advisory), what blocked you or is still unresolved, and what the user can '
+        + 'decide or do next. Do not claim anything is fixed or verified unless a tool result above shows it.'
+    };
+    try {
+      emit('tool_loop:final_report_start', { iteration });
+      const response = await streamAndAggregate({
+        chat,
+        messages: [...messages, closing],
+        emit,
+        iteration,
+        tools: undefined,
+        signal,
+        callOptions: undefined
+      });
+      const text = stripToolCallMarkup(
+        response
+          .replace(/<think\b[\s\S]*?<\/think\s*>/gi, '')
+          .replace(/<think\b[\s\S]*$/i, '')
+          .replace(/```bandit-reasoning\b[\s\S]*?```/gi, '')
+          .replace(/```bandit-reasoning\b[\s\S]*$/i, '')
+      ).trim();
+      emit('tool_loop:final_report', { iteration, chars: text.length });
+      return text;
+    } catch {
+      return '';
+    }
+  }
+
   async run(
     userGoal: string,
     chat: ChatFn,
@@ -2641,10 +2688,17 @@ export class ToolUseLoop {
       if (repeatBlocked || consecutiveNoProgress >= NO_PROGRESS_LIMIT
         || (progressCorrectionPending && !madeProgress && !observingOnly)) {
         if (progressCorrectionPending) {
-          const finalResponse = 'I stopped this turn because tool actions kept repeating or failed to make progress after a recovery attempt. '
+          const stopNote = 'I stopped this turn because tool actions kept repeating or failed to make progress after a recovery attempt. '
             + 'The request is not complete. Completed tool results remain in this conversation. '
             + `Successful file-edit calls this turn: ${editToolsInvoked}; this does not mean the changes were verified. `
             + 'Review the last results and remaining work before continuing; permission denials still apply.';
+          // One last step with tools closed: the model reports what it found
+          // and what blocked it, so the turn does not end on the harness's
+          // note alone. 2026-12-07 bench (bh-gate-unfixable-advisory r1): the
+          // model had diagnosed the advisory, the blocker stopped it, and the
+          // user's answer was this note, which named nothing it had found.
+          const report = await this.finalReportWithoutTools(chat, messages, emit, iterations, signal, stopNote);
+          const finalResponse = report ? `${report}\n\n_${stopNote}_` : stopNote;
           messages.push({ role: 'assistant', content: finalResponse });
           emit('tool_loop:no_progress_stop', { iteration: iterations, successfulEdits: editToolsInvoked });
           if (effectiveOptions.onMessagesSnapshot) {

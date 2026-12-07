@@ -39,6 +39,7 @@
 import {
   allowCandidates,
   canonicalizePath,
+  commandWrites,
   denyCandidates,
   foldPathKey,
   normalizePathPattern,
@@ -331,6 +332,17 @@ export function evaluatePermission(
   }
   // Deny has highest precedence — explicit deny wins over explicit allow.
   if (matchesAny(toolName, primary, policy.deny, primaryFull)) return 'deny';
+  // A command that writes a file: its canonical command line meets command
+  // deny rules (`run_command:rm security/*` vs `rm ./security/x`), and the
+  // files it writes meet the workspace's file deny rules
+  // (`write_file:security/**` vs `echo x > security/../security/x`).
+  // Protective only: these never allow anything.
+  if (COMMAND_TOOLS.has(toolName) && primaryFull) {
+    const writes = commandWrites(primaryFull, pathCtx ?? {});
+    if (writes.variants.some((v) => matchesAny(toolName, primary, policy.deny, v))) return 'deny';
+    if (writesDeniedFile(writes.targets, policy.deny, pathCtx)) return 'deny';
+    if (writes.variants.some((v) => matchesAny(toolName, primary, policy.ask, v))) return 'ask';
+  }
   if (matchesAny(toolName, primary, policy.allow, primaryFull)) return 'allow';
   if (matchesAny(toolName, primary, policy.ask, primaryFull)) return 'ask';
   return defaultDecision(toolName);
@@ -359,7 +371,26 @@ export function permissionRuleMatches(
       ? canon.every((c) => matchesPathRule(toolName, allowCandidates(c), patterns, c.caseInsensitive, false, pathCtx))
       : canon.some((c) => matchesPathRule(toolName, denyCandidates(c), patterns, c.caseInsensitive, true, pathCtx));
   }
-  return matchesAny(toolName, primary, patterns, primaryFull);
+  if (matchesAny(toolName, primary, patterns, primaryFull)) return true;
+  if (as === 'deny' && COMMAND_TOOLS.has(toolName) && primaryFull) {
+    const writes = commandWrites(primaryFull, pathCtx ?? {});
+    return writes.variants.some((v) => matchesAny(toolName, primary, patterns, v));
+  }
+  return false;
+}
+
+/** Tools whose primaryFull is a command line. */
+const COMMAND_TOOLS: ReadonlySet<string> = new Set(['run_command', 'watch_command', 'run_background_command']);
+/** File-writing tools whose deny rules also cover a command writing the same file. */
+const FILE_WRITE_TOOLS = ['write_file', 'apply_edit', 'replace_range', 'apply_patch', 'delete_file'];
+
+function writesDeniedFile(targets: string[], deny: string[], pathCtx?: PermissionPathContext): boolean {
+  for (const target of targets) {
+    const c = canonicalizePath(target, pathCtx ?? {});
+    const candidates = denyCandidates(c);
+    if (FILE_WRITE_TOOLS.some((tool) => matchesPathRule(tool, candidates, deny, c.caseInsensitive, true, pathCtx, true))) return true;
+  }
+  return false;
 }
 
 function pathTargetsOf(toolName: string, primary: string, pathCtx?: PermissionPathContext): string[] | null {
@@ -399,14 +430,15 @@ function matchesPathRule(
   patterns: string[],
   caseInsensitive: boolean,
   protective: boolean,
-  pathCtx?: PermissionPathContext
+  pathCtx?: PermissionPathContext,
+  pathRulesOnly = false
 ): boolean {
   for (const raw of patterns) {
     const pattern = raw.trim();
     if (!pattern) continue;
     const colon = pattern.indexOf(':');
     if (colon === -1) {
-      if (pattern === toolName) return true;
+      if (pattern === toolName && !pathRulesOnly) return true;
       continue;
     }
     if (pattern.slice(0, colon) !== toolName) continue;
