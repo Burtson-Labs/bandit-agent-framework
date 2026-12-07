@@ -23,7 +23,7 @@ import { runGraph, type RunGraphOptions } from './scheduler';
 import { composeGates, type ToolGate } from './envelopes';
 import { DEFAULT_PROTECTED_PATHS, classifyExternalSideEffect, isWriteNode } from './writes';
 import { defaultNodePrompt, wrapLoopAsNode, type LoopNodeDeps } from './loopNode';
-import { buildPlannerPrompt, materializeProposal, parseGraphProposal, type ProposalNode } from './planner';
+import { buildPlannerPrompt, materializeProposal, parseGraphProposal, userRequestSection, type ProposalNode } from './planner';
 import { wantsArtifactDeliverable } from './routing';
 import {
   graphFingerprint,
@@ -371,6 +371,16 @@ export async function runGraphTurn(opts: RunGraphTurnOptions): Promise<GraphTurn
     : requestedSpec;
   // A sink that can't publish must not be told to, so the publish
   // instruction is only appended when the envelope actually allows it.
+  if (!opts.resume) {
+    // Every read sink answers the user's request itself, not only the
+    // planner's paraphrase of it (userRequestSection).
+    for (const n of spec.nodes) {
+      if (sinks.has(n.id) && !isWriteNode(n)) {
+        nodePrompts[n.id] += userRequestSection(task);
+        executors[n.id] = executorFor(n);
+      }
+    }
+  }
   if (!enforceReadOnly && !opts.resume) {
     for (const n of spec.nodes) {
       if (wantsPublish(n.id) && !isWriteNode(n) && host.sinkPublishInstruction)

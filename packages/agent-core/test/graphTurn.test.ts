@@ -157,6 +157,16 @@ describe('runGraphTurn', () => {
     expect(events.find(([t]) => t === 'graph:start')![1].maxConcurrency).toBe(1);
   });
 
+  it('the sink answers the user request itself, not only the planner paraphrase', async () => {
+    const task = 'compare A and B, then end with RESULT: a=<n> b=<n>';
+    const r = await runGraphTurn({ task, host: fakeHost(JSON.stringify(PLAN)) });
+    expect(r.record?.nodePrompts.synth).toContain("## The user's request");
+    expect(r.record?.nodePrompts.synth).toContain('RESULT: a=<n> b=<n>');
+    for (const [id, prompt] of Object.entries(r.record?.nodePrompts ?? {})) {
+      if (id !== 'synth') expect(prompt).not.toContain("## The user's request");
+    }
+  });
+
   it('read-only-only: the sink loses publish (enforce) or the run is flagged (watch)', async () => {
     const task = 'research X and publish a report page';
     const enforced = await runGraphTurn({ task, host: fakeHost(JSON.stringify(PLAN), { publish: true }), policy: { readOnlyOnly: true, mode: 'enforce' } });

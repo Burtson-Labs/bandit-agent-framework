@@ -365,3 +365,17 @@ export function materializeProposal(
 function withModel(model: NodeModelAssignment | undefined): { model?: NodeModelAssignment } {
   return model ? { model } : {};
 }
+
+/**
+ * Appended to a graph's sink step: the user's request verbatim. A sink's own
+ * prompt is the planner's paraphrase of the task; on the 2026-12-07 graph
+ * bench that paraphrase lost what the user asked for (an exact RESULT format,
+ * which figures to report, what a summary must cover) in most failing runs.
+ */
+export function userRequestSection(task: string): string {
+  return (
+    "\n\n## The user's request\n\nYour answer is the final answer to this request. Answer it exactly as asked " +
+    '(every part it asks about, the figures and the format it names), using the upstream results:\n\n' +
+    task.trim().slice(0, 4000)
+  );
+}
