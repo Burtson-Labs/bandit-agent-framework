@@ -80,7 +80,7 @@ export function parseGraphRunRecord(raw: unknown): { ok: true; record: GraphRunR
 }
 
 /** Everything a host supplies. */
-export interface GraphTurnHost extends Pick<LoopNodeDeps, 'registry' | 'ctx' | 'loopOptions' | 'systemPrompt'> {
+export interface GraphTurnHost extends Pick<LoopNodeDeps, 'registry' | 'ctx' | 'loopOptions' | 'systemPrompt' | 'coverage'> {
   /** Fresh ChatFn per node (gets the node's context, incl. its model
    *  assignment) and once for the planner (no context = session model). */
   chatFactory: (nodeCtx?: NodeRunContext) => ChatFn | Promise<ChatFn>;
@@ -214,6 +214,7 @@ export async function runGraphTurn(opts: RunGraphTurnOptions): Promise<GraphTurn
     chatFactory: host.chatFactory,
     loopOptions: host.loopOptions,
     systemPrompt: host.systemPrompt,
+    coverage: host.coverage,
   };
   if (opts.resume) {
     spec = opts.resume.spec;

@@ -10,3 +10,5 @@ export * from './policy';
 export * from './runView';
 export * from './turn';
 export * from './writes';
+export * from './calculator';
+export * from './coverage';

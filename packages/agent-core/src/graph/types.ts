@@ -99,6 +99,14 @@ export interface GraphSpec {
 
 export type NodeState = 'pending' | 'running' | 'done' | 'failed' | 'skipped' | 'cancelled';
 
+/** Model use of one step, counted in characters (providers report no tokens
+ *  through ChatFn; hosts estimate tokens as about chars / 4). */
+export interface NodeUsage {
+  modelCalls: number;
+  promptChars: number;
+  completionChars: number;
+}
+
 /** What an executor returns on success. `output` is handed to downstream
  *  executors verbatim; `summary` is a short human line for UIs/events. */
 export interface NodeOutcome {
@@ -107,6 +115,8 @@ export interface NodeOutcome {
   /** Structured claims about what was actually done — checked against the
    *  node's contract and carried on the result for downstream/UIs. */
   evidence?: EvidenceItem[];
+  /** Model use of this step, when the executor counts it (wrapLoopAsNode does). */
+  usage?: NodeUsage;
 }
 
 /** Terminal record for one node after a run. */
@@ -116,6 +126,8 @@ export interface NodeResult {
   output?: unknown;
   summary?: string;
   evidence?: EvidenceItem[];
+  /** Model use of the step (persisted in checkpoints, so hosts can report graph cost). */
+  usage?: NodeUsage;
   /** Set when state === 'failed'. */
   error?: string;
   /** Set when the failure was a contract violation (state 'failed'). */

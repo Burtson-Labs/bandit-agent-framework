@@ -302,6 +302,15 @@ export async function runGraph(
           const violations = checkContract(node.contract, outcome ?? {});
           record.output = outcome?.output;
           record.summary = outcome?.summary;
+          if (outcome?.usage) {
+            // Every attempt's model use counts toward the step's cost.
+            const prev = record.usage;
+            record.usage = {
+              modelCalls: (prev?.modelCalls ?? 0) + outcome.usage.modelCalls,
+              promptChars: (prev?.promptChars ?? 0) + outcome.usage.promptChars,
+              completionChars: (prev?.completionChars ?? 0) + outcome.usage.completionChars,
+            };
+          }
           evidence.push(...(outcome?.evidence ?? []));
           record.evidence = evidence.length ? [...evidence] : outcome?.evidence;
           if (write) {
