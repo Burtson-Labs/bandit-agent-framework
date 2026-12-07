@@ -66,6 +66,7 @@ Import from the package root. `import` resolves to an ES module build and the pa
 | `AgentConsole` | Combined chat + plan + diff cockpit for the simple case |
 | `PermissionCard` | Inline allow/deny prompt for write-tool execution. Pass `status` to let the host own the decision state (`pending`, `submitting`, `resolved`, `error`, `expired`); a request never reports a decision twice. Focuses itself while pending (without scrolling the page); `autoFocus={false}` opts out |
 | `QuestionCard` | `ask_user` questions: radio options, typed answers, tabs plus a review step for several questions. `toUserInputResponse` builds the host's `userInputResponse` message. Focuses itself on mount without scrolling the page; `autoFocus={false}` opts out (e.g. a demo below the fold) |
+| `GraphRunCard` | One graph turn from agent-core's `GraphRunView` (`reduceGraphEvent`): nodes in dependency columns with live state, an inspector per node (instruction, contract result, evidence, error, output), the org-policy note (watch or enforced), and Stop / Resume / Retry node when the host passes those callbacks. Same card in the IDE, Agents window, web and Desktop |
 | `TaskList` | Compact list of in-flight + recent agent runs |
 | `BackgroundTaskTile` | Live tile for a subagent the parent turn spawned |
 

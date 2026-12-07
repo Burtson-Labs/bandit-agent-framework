@@ -15,3 +15,4 @@ export * from "./PlanTree.js";
 export * from "./TelemetryPanel.js";
 export * from "./PlanActivity.js";
 export * from "./TaskList.js";
+export * from "./GraphRunCard.js";

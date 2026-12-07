@@ -48,6 +48,12 @@ When the model ends a turn while its last `todo_write` plan still has pending or
 
 Repeated reads remain available so changed results can supply new evidence. When the same call (any tool, `run_command` included) succeeds three times in a row with the same result and nothing else in between, the third result is reported to the model as a repeat that names the call, and a fourth identical call is refused without running; re-runs after another call (such as an edit) or whose output changed are unaffected. Known task/status polling and bounded watches remain governed by the existing tool, time and iteration limits. Unchanged results, denied/failed actions and plan-only updates cannot earn an iteration extension. A detected repeat or six non-poll rounds without progress allows one corrective step; continued failure stops with an explicitly incomplete response and retains the completed message/result pairs through the host's checkpoint hook.
 
+### Graph turns in any host
+
+`runGraphTurn({ task, host, policy, emitEvent, onRecord, resume, signal })` runs one graph turn the same way in the CLI, the IDE, Desktop or a cloud runner. The host supplies its chat factory, tool registry, permission gate and read-only tool list; the function asks the model for a plan, applies the org's `graph` policy, runs the nodes and returns the sinks' answer. Any outcome other than `ran` (`not-graph`, `rejected`, `disabled`) means "run this turn normally". Every event carries `runId`: `graph:planning`, `graph:not_graph`, `graph:plan` (nodes and dependencies), `graph:policy`, the scheduler's node events, `graph:node_result` (output, evidence, contract violations) and `graph:done`. `onRecord` receives a `GraphRunRecord` after every node settles — the same shape as the CLI's `.bandit/graph-run.json` — and passing it back as `resume` restores finished nodes and re-runs the rest.
+
+Policy (`resolveGraphLimits`, `graphPolicyViolations`): in `watch` mode nothing changes and every rule a run would break is reported; in `enforce` mode (also the default when `mode` is absent) a disabled policy stops routing, the node cap goes to the planner, concurrency is clamped and write-capable nodes lose their extra tools. A policy can only tighten the host defaults (6 nodes, 2 at once).
+
 ### Typical pairings
 
 | You need | Add |
@@ -73,6 +79,7 @@ Repeated reads remain available so changed results can supply new evidence. When
 | `src/tools/post-edit-checks.ts` | Auto type-check after TS/TSX edits. |
 | `src/security/secretPatterns.ts` | Secret detection + `redactSecretsString` (used everywhere user/tool text is surfaced). |
 | `src/learned-skills/` | Learned skills: `skills_search` / `skills_use` / `skills_suggest_update` tools over the gateway's `/api/skills` (only when it reports skills enabled) and read-only `~/.bandit/skills/<name>/SKILL.md` folders; SKILL.md parse/serialize (agentskills.io / Hermes / Claude compatible); `createSkillOfferTracker` for the host's "Save as a skill?" offer. Skills are data: wrapped as reference material, never executed, never change approval mode. |
+| `src/graph/` | Graph runtime: a turn as a DAG of tool-loop nodes. `runGraph` (deterministic scheduler, contracts, envelopes, checkpoints/resume), `parseGraphProposal` (the model proposes, the host runs), `runGraphTurn` (plan → org policy → run → answer for any host, with a resumable `GraphRunRecord`), `graph/policy.ts` (the managed-policy `graph` section: disable, node cap, concurrency cap, read-only only; watch or enforce) and `reduceGraphEvent` (folds `graph:*` events into the view every app renders). |
 | `src/telemetry/otlpExporter.ts` | Opt-in, SDK-less OTLP exporter (`TelemetryExporter`, `resolveTelemetryConfig`). Host-agnostic (Web Crypto + `fetch`); maps a turn to a trace + token/TTFT/duration metrics. Shared by the CLI and IDE host. |
 
 ## <img src="https://icons.burtson.ai/svg-accent/beaker.svg" width="22" align="absmiddle"> Running tests
