@@ -267,7 +267,8 @@ const SECTIONS = [
       { slug: "skills", name: "Skills", readme: "docs/concepts/skills.md", tagline: "Bundle tools, guidance, and activation into one unit." },
       { slug: "memory", name: "Memory", readme: "docs/concepts/memory.md", tagline: "Durable project context in plain markdown." },
       { slug: "providers-and-models", name: "Providers & models", readme: "docs/concepts/providers-and-models.md", tagline: "Run any model — local, cloud, or OpenAI-compatible." },
-      { slug: "mcp", name: "MCP connectors", readme: "docs/concepts/mcp.md", tagline: "Connect external tools over the Model Context Protocol." }
+      { slug: "mcp", name: "MCP connectors", readme: "docs/concepts/mcp.md", tagline: "Connect external tools over the Model Context Protocol." },
+      { slug: "graph-runs", name: "Graph runs", readme: "docs/concepts/graph-runs.md", tagline: "Split a request into parallel nodes; see, stop, resume and govern the run." }
     ]
   },
   {
