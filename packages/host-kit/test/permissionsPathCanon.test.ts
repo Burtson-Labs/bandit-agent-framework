@@ -154,3 +154,14 @@ describe('symlinks on the real filesystem', () => {
     }
   });
 });
+
+describe('permissionRuleMatches', () => {
+  it('an allow list is matched with allow semantics (canonical only)', async () => {
+    const { permissionRuleMatches } = await import('../src/permissions');
+    const ctx = { workspaceRoot: ROOT };
+    expect(permissionRuleMatches('write_file', 'docs/../security/x', ['write_file:docs/**'], 'allow', undefined, ctx)).toBe(false);
+    expect(permissionRuleMatches('write_file', './docs/x', ['write_file:docs/**'], 'allow', undefined, ctx)).toBe(true);
+    expect(permissionRuleMatches('write_file', './security/x', ['write_file:security/**'], 'deny', undefined, ctx)).toBe(true);
+    expect(permissionRuleMatches('run_command', 'git', ['run_command:git *'], 'allow', 'git status')).toBe(true);
+  });
+});

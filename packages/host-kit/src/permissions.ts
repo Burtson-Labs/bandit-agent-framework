@@ -320,11 +320,7 @@ export function evaluatePermission(
   primaryFull?: string,
   pathCtx?: PermissionPathContext
 ): PermissionDecision {
-  const targets = pathCtx?.paths?.filter((p) => typeof p === 'string' && p.trim())?.length
-    ? pathCtx.paths!.filter((p) => typeof p === 'string' && p.trim())
-    : PATH_PERMISSION_TOOLS.has(toolName) && primary
-      ? [primary]
-      : null;
+  const targets = pathTargetsOf(toolName, primary, pathCtx);
   if (targets) {
     const canon = targets.map((t) => canonicalizePath(t, pathCtx ?? {}));
     if (canon.some((c) => matchesPathRule(toolName, denyCandidates(c), policy.deny, c.caseInsensitive, true))) return 'deny';
@@ -337,6 +333,38 @@ export function evaluatePermission(
   if (matchesAny(toolName, primary, policy.allow, primaryFull)) return 'allow';
   if (matchesAny(toolName, primary, policy.ask, primaryFull)) return 'ask';
   return defaultDecision(toolName);
+}
+
+/**
+ * Does any of `patterns` match this call, with the same semantics as
+ * `evaluatePermission`? `as: 'allow'` tests only the canonical path (what an
+ * allow rule may match); `as: 'deny'` tests every spelling (deny and ask
+ * rules). Hosts that ask "did the user write a rule for this?" use it instead
+ * of probing evaluatePermission with a list moved into another slot, which
+ * would give an allow list deny semantics.
+ */
+export function permissionRuleMatches(
+  toolName: string,
+  primary: string,
+  patterns: string[],
+  as: 'allow' | 'deny',
+  primaryFull?: string,
+  pathCtx?: PermissionPathContext
+): boolean {
+  const targets = pathTargetsOf(toolName, primary, pathCtx);
+  if (targets) {
+    const canon = targets.map((t) => canonicalizePath(t, pathCtx ?? {}));
+    return as === 'allow'
+      ? canon.every((c) => matchesPathRule(toolName, allowCandidates(c), patterns, c.caseInsensitive, false))
+      : canon.some((c) => matchesPathRule(toolName, denyCandidates(c), patterns, c.caseInsensitive, true));
+  }
+  return matchesAny(toolName, primary, patterns, primaryFull);
+}
+
+function pathTargetsOf(toolName: string, primary: string, pathCtx?: PermissionPathContext): string[] | null {
+  const given = (pathCtx?.paths ?? []).filter((p) => typeof p === 'string' && p.trim());
+  if (given.length) return given;
+  return PATH_PERMISSION_TOOLS.has(toolName) && primary ? [primary] : null;
 }
 
 function defaultDecision(toolName: string): PermissionDecision {

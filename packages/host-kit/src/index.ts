@@ -304,6 +304,7 @@ export {
 } from '@burtson-labs/agent-core';
 export {
   evaluatePermission,
+  permissionRuleMatches,
   PATH_PERMISSION_TOOLS,
   type PermissionPathContext,
   emptyPolicy,
