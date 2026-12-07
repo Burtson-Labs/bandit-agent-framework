@@ -49,6 +49,10 @@ export interface ChecksResult {
   ok: boolean;
   /** One line per failed check, with enough output to act on. */
   failures: string[];
+  /** Checks that could not run at all (their tool is not installed where
+   *  checks run), with the reason. With no failures, the node ends
+   *  `unverified`: not done, not retried. */
+  unavailable?: string[];
   evidence?: EvidenceItem[];
 }
 
@@ -169,6 +173,7 @@ export async function runGraph(
 
   const running = new Map<string, Promise<void>>();
   let anyFailed = false;
+  let anyUnverified = false;
 
   const readyToRun = (id: string): boolean =>
     results[id].state === 'pending' &&
@@ -179,7 +184,7 @@ export async function runGraph(
     results[id].state === 'pending' &&
     (deps.get(id) ?? []).some((d) => {
       const s = results[d].state;
-      return s === 'failed' || s === 'skipped' || s === 'cancelled';
+      return s === 'failed' || s === 'skipped' || s === 'cancelled' || s === 'unverified';
     });
 
   const markSkippedCascade = (): void => {
@@ -334,9 +339,21 @@ export async function runGraph(
               evidence.push(...checks.evidence);
               record.evidence = [...evidence];
             }
+            const unavailable = checks.unavailable ?? [];
+            if (!checks.ok && checks.failures.length === 0 && unavailable.length > 0) {
+              // The work is there but could not be checked: say so, never
+              // claim success, and don't retry (a retry cannot install a tool).
+              record.state = 'unverified';
+              record.unverified = unavailable;
+              record.error = `not verified: ${unavailable.join('; ')}`;
+              anyUnverified = true;
+              emit('graph:node_unverified', { id, label: labelOf.get(id), unavailable });
+              break;
+            }
             if (!checks.ok) {
               violations.push(
-                ...(checks.failures.length ? checks.failures : ['checks failed']).map((f) => `check failed: ${f}`)
+                ...(checks.failures.length ? checks.failures : ['checks failed']).map((f) => `check failed: ${f}`),
+                ...unavailable.map((u) => `check could not run: ${u}`)
               );
             }
           }
@@ -432,6 +449,18 @@ export async function runGraph(
             checks: node.contract.checks,
             signal: signal ?? new AbortController().signal,
           });
+          if (!checks.ok && checks.failures.length === 0 && (checks.unavailable?.length ?? 0) > 0) {
+            // Re-verification could not run: the node stays unverified (it
+            // re-runs its checks on the next resume), not failed.
+            results[node.id] = {
+              ...r,
+              state: 'unverified',
+              unverified: checks.unavailable,
+              error: `not verified: ${checks.unavailable!.join('; ')}`,
+            };
+            anyUnverified = true;
+            continue;
+          }
           if (!checks.ok) problems.push(...checks.failures.map((f) => `resume: check failed: ${f}`));
         }
       } catch (err) {
@@ -457,6 +486,12 @@ export async function runGraph(
       });
     } else if (results[node.id].state === 'failed' && opts.resumeFrom) {
       emit('graph:node_failed', { id: node.id, label: labelOf.get(node.id), error: results[node.id].error });
+    } else if (results[node.id].state === 'unverified' && opts.resumeFrom) {
+      emit('graph:node_unverified', {
+        id: node.id,
+        label: labelOf.get(node.id),
+        unavailable: results[node.id].unverified,
+      });
     }
   }
 
@@ -491,7 +526,9 @@ export async function runGraph(
     ? 'cancelled'
     : anyFailed
       ? 'failed'
-      : 'completed';
+      : anyUnverified
+        ? 'unverified'
+        : 'completed';
   const result: GraphRunResult = {
     status,
     nodes: results,
@@ -503,6 +540,7 @@ export async function runGraph(
     done: Object.values(results).filter((r) => r.state === 'done').length,
     failed: Object.values(results).filter((r) => r.state === 'failed').length,
     skipped: Object.values(results).filter((r) => r.state === 'skipped').length,
+    unverified: Object.values(results).filter((r) => r.state === 'unverified').length,
   });
   return result;
 }

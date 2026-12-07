@@ -589,3 +589,73 @@ describe('write scope uses the shared canonical path (2026-12-07)', () => {
     expect(v.reason).toMatch(/outside the workspace/);
   });
 });
+
+describe('checks whose tool is missing: unverified, not failed', () => {
+  const missingGo = async (): Promise<ChecksResult> => ({ ok: false, failures: [], unavailable: ['tests: `go` is not installed where checks run'] });
+
+  it('the node ends unverified (no retry), dependents skip, the run is unverified', async () => {
+    const ws = fakeWorkspace();
+    let runs = 0;
+    const events: string[] = [];
+    const spec: GraphSpec = {
+      nodes: [
+        { id: 'a', envelope: { writeScope: ['src/a/**'] }, contract: { checks: ['tests'] }, retry: { max: 2 } },
+        { id: 'after', dependsOn: ['a'] },
+      ],
+    };
+    const res = await runGraph(
+      spec,
+      { a: async (ctx) => (runs++, editor(ws, { 'src/a/x.js': '1' }, 1)(ctx)), after: async () => ({ output: 'x' }) },
+      { hashFiles: ws.hashFiles, workspaceChanges: ws.workspaceChanges, runChecks: missingGo, emitEvent: (t) => events.push(t) }
+    );
+    expect(runs).toBe(1);
+    expect(res.status).toBe('unverified');
+    expect(res.nodes.a.state).toBe('unverified');
+    expect(res.nodes.a.unverified?.[0]).toMatch(/go/);
+    expect(res.nodes.a.writes?.[0].path).toBe('src/a/x.js');
+    expect(res.nodes.after.state).toBe('skipped');
+    expect(events).toContain('graph:node_unverified');
+    expect(events).not.toContain('graph:node_retry');
+  });
+
+  it('a real failure next to a missing tool is still a failure', async () => {
+    const ws = fakeWorkspace();
+    const res = await runGraph(
+      { nodes: [{ id: 'v', contract: { checks: ['tests', 'lint'] } }] },
+      { v: async () => ({ output: 'ok' }) },
+      {
+        hashFiles: ws.hashFiles,
+        runChecks: async () => ({ ok: false, failures: ['lint: 2 errors'], unavailable: ['tests: go missing'] }),
+      }
+    );
+    expect(res.status).toBe('failed');
+    expect(res.nodes.v.error).toMatch(/lint: 2 errors.*could not run: tests/);
+  });
+
+  it('on resume an unverified node checks again; a toolchain installed since makes it done', async () => {
+    const ws = fakeWorkspace();
+    const spec: GraphSpec = { nodes: [writeNode('a', ['src/a/**']), { id: 'v', dependsOn: ['a'], contract: { checks: ['tests'] } }] };
+    let cp: GraphCheckpoint | undefined;
+    const first = await runGraph(
+      spec,
+      { a: editor(ws, { 'src/a/x.js': '1' }, 1), v: async () => ({ output: 'checks' }) },
+      { hashFiles: ws.hashFiles, workspaceChanges: ws.workspaceChanges, runChecks: missingGo, onCheckpoint: (c) => (cp = c) }
+    );
+    expect(first.status).toBe('unverified');
+    const second = await runGraph(
+      spec,
+      { a: async () => ({ output: 'should not re-run' }), v: async () => ({ output: 'checks' }) },
+      { resumeFrom: cp, hashFiles: ws.hashFiles, workspaceChanges: ws.workspaceChanges, runChecks: async () => ({ ok: true, failures: [] }) }
+    );
+    expect(second.status).toBe('completed');
+    expect(second.nodes.a.output).toBe('edited src/a/x.js');
+  });
+
+  it('the run view shows it', () => {
+    let v = emptyGraphRunView();
+    v = reduceGraphEvent(v, 'graph:node_unverified', { id: 'v', unavailable: ['tests: go missing'] });
+    expect(v.nodes[0]).toMatchObject({ state: 'unverified', error: 'not verified: tests: go missing' });
+    v = reduceGraphEvent(v, 'graph:done', { status: 'unverified' });
+    expect(v.status).toBe('unverified');
+  });
+});

@@ -79,6 +79,8 @@ export type GraphRunViewStatus =
   | 'completed'
   | 'failed'
   | 'cancelled'
+  /** Nothing failed, but some node's checks could not run: changes made, not verified. */
+  | 'unverified'
   /** The host lost the run (crash, reload) before graph:done arrived. */
   | 'interrupted';
 
@@ -101,7 +103,7 @@ export const emptyGraphRunView = (): GraphRunView => ({ status: 'planning', node
 export const isGraphEvent = (type: string): boolean => type.startsWith('graph:');
 
 const terminalRun = (s: GraphRunViewStatus): boolean =>
-  s === 'completed' || s === 'failed' || s === 'cancelled' || s === 'interrupted';
+  s === 'completed' || s === 'failed' || s === 'cancelled' || s === 'unverified' || s === 'interrupted';
 
 function planNode(n: GraphPlanNode): GraphNodeView {
   return {
@@ -211,6 +213,17 @@ export function reduceGraphEvent(view: GraphRunView, type: string, payload?: unk
       return patchNode(view, id, { state: 'done', checking: false, summary: clip(p.summary, 400) }, label);
     case 'graph:node_restored':
       return patchNode(view, id, { state: 'done', restored: true, summary: clip(p.summary, 400) }, label);
+    case 'graph:node_unverified':
+      return patchNode(
+        view,
+        id,
+        {
+          state: 'unverified',
+          checking: false,
+          error: Array.isArray(p.unavailable) ? `not verified: ${(p.unavailable as string[]).join('; ')}` : 'not verified',
+        },
+        label
+      );
     case 'graph:node_failed':
       return patchNode(view, id, { state: 'failed', checking: false, error: clip(p.error, 600) }, label);
     case 'graph:node_contract_violation':
@@ -242,7 +255,10 @@ export function reduceGraphEvent(view: GraphRunView, type: string, payload?: unk
         label
       );
     case 'graph:done': {
-      const status = p.status === 'completed' || p.status === 'failed' || p.status === 'cancelled' ? p.status : 'failed';
+      const status =
+        p.status === 'completed' || p.status === 'failed' || p.status === 'cancelled' || p.status === 'unverified'
+          ? p.status
+          : 'failed';
       return {
         ...view,
         status,
@@ -304,7 +320,16 @@ export function graphNodeDepths(nodes: Array<{ id: string; dependsOn?: string[] 
 
 /** Counts for a one-line progress summary ("3/5 done · 1 failed"). */
 export function graphRunCounts(view: GraphRunView): Record<NodeState, number> & { total: number } {
-  const counts = { pending: 0, running: 0, done: 0, failed: 0, skipped: 0, cancelled: 0, total: view.nodes.length };
+  const counts = {
+    pending: 0,
+    running: 0,
+    done: 0,
+    failed: 0,
+    skipped: 0,
+    cancelled: 0,
+    unverified: 0,
+    total: view.nodes.length,
+  };
   for (const n of view.nodes) counts[n.state] += 1;
   return counts;
 }

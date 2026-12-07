@@ -97,7 +97,10 @@ export interface GraphSpec {
   nodes: GraphNodeSpec[];
 }
 
-export type NodeState = 'pending' | 'running' | 'done' | 'failed' | 'skipped' | 'cancelled';
+/** `unverified`: the node's work finished but a check it must pass could not
+ *  run (its tool is missing where checks run). Not done (dependents skip, the
+ *  run does not report success) and not a failed check (no retry). */
+export type NodeState = 'pending' | 'running' | 'done' | 'failed' | 'skipped' | 'cancelled' | 'unverified';
 
 /** Model use of one step, counted in characters (providers report no tokens
  *  through ChatFn; hosts estimate tokens as about chars / 4). */
@@ -132,6 +135,8 @@ export interface NodeResult {
   error?: string;
   /** Set when the failure was a contract violation (state 'failed'). */
   contractViolations?: string[];
+  /** Set when state === 'unverified': which checks could not run, and why. */
+  unverified?: string[];
   startedAt?: number;
   endedAt?: number;
   durationMs?: number;
@@ -142,7 +147,9 @@ export interface NodeResult {
   attempts?: number;
 }
 
-export type GraphRunStatus = 'completed' | 'failed' | 'cancelled';
+/** `unverified`: nothing failed, but some node's checks could not run, so the
+ *  changes are made and not verified. */
+export type GraphRunStatus = 'completed' | 'failed' | 'cancelled' | 'unverified';
 
 /**
  * Durable snapshot of a graph run (Phase 5). Emitted after every node

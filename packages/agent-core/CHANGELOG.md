@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.123
+
+- Graph checks whose tool is missing end a node `unverified` instead of failed: `ChecksResult.unavailable` lists checks that could not run (their tool is not installed where checks run). With no real failures the node is not done (dependents skip, the run reports status `unverified`, "changes made, not verified") and it is not retried (a retry cannot install a tool). A real failure next to a missing tool still fails. On resume an unverified node runs its checks again. New `NodeState` / `GraphRunStatus` member `unverified`, `NodeResult.unverified`, event `graph:node_unverified`; the run view folds them.
+
 ## 1.6.121
 
 - Security: one canonical form for tool paths (`security/pathCanon.ts`: `canonicalizePath`, `denyCandidates`, `allowCandidates`, `normalizePathPattern`, `resolveSymlinks`, `toolPathTargets`). Resolves against the workspace root; folds `./`, `..`, `//` and trailing `/`; Windows backslashes, drive-letter case, `\\?\` prefixes, trailing dots/spaces and `name:stream`; `file://` URLs; `~`; Unicode NFC; case folding on case-insensitive filesystems; and symlinks component by component (dangling links and missing tails included) through a host-supplied `PathFsOps`. Every matcher that compares a path with a rule uses it, so a spelling cannot step around one of them (2026-12-06: `./security/x` and `security/../security/x` walked past a `write_file:security/**` deny rule).

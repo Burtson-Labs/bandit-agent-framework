@@ -43,7 +43,8 @@ const STATE_LABEL: Record<GraphNodeView["state"], string> = {
   done: "Done",
   failed: "Failed",
   skipped: "Skipped",
-  cancelled: "Stopped"
+  cancelled: "Stopped",
+  unverified: "Not verified"
 };
 
 const RUN_LABEL: Record<GraphRunView["status"], string> = {
@@ -52,6 +53,7 @@ const RUN_LABEL: Record<GraphRunView["status"], string> = {
   completed: "Completed",
   failed: "Failed",
   cancelled: "Stopped",
+  unverified: "Changes made, not verified",
   interrupted: "Interrupted"
 };
 

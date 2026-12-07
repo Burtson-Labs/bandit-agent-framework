@@ -32,7 +32,16 @@ export function nodeDepths(nodes: Array<{ id: string; dependsOn?: string[] }>): 
 }
 
 export function runCounts(view: GraphRunView): Record<GraphNodeView["state"], number> & { total: number } {
-  const counts = { pending: 0, running: 0, done: 0, failed: 0, skipped: 0, cancelled: 0, total: view.nodes.length };
+  const counts = {
+    pending: 0,
+    running: 0,
+    done: 0,
+    failed: 0,
+    skipped: 0,
+    cancelled: 0,
+    unverified: 0,
+    total: view.nodes.length
+  };
   for (const n of view.nodes) {
     counts[n.state] += 1;
   }
@@ -40,7 +49,12 @@ export function runCounts(view: GraphRunView): Record<GraphNodeView["state"], nu
 }
 
 export function canResume(view: GraphRunView): boolean {
-  if (view.status !== "failed" && view.status !== "cancelled" && view.status !== "interrupted") {
+  if (
+    view.status !== "failed" &&
+    view.status !== "cancelled" &&
+    view.status !== "unverified" &&
+    view.status !== "interrupted"
+  ) {
     return false;
   }
   return view.nodes.some((n) => n.state !== "done");
