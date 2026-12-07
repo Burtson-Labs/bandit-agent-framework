@@ -5,26 +5,49 @@ It exists so contributors can see the shape of the work and help steer it. The b
 items on this list will come from people building on the framework, so if you have an
 idea or a need, open an issue or start a discussion.
 
+Last checked against the code: 2026-12-06.
+
 ## What Bandit is
 
 A local-first, model-agnostic agent framework that runs end to end on your own
 hardware — a CLI, a VS Code / Cursor extension, an embeddable host-agnostic runtime,
 and the building blocks to assemble your own host. Off by default, no phone-home.
 
+## Available now
+
+- **Open source** — this repository is public under Apache 2.0.
+- **Opt-in observability** — an OTLP/HTTP trace and metric exporter in agent-core
+  (`telemetry/otlpExporter.ts`), used by the CLI and the extension when telemetry is
+  turned on. Off by default, redaction-first.
+- **Pre-tool security guard and hooks** — host-kit's `securityGuard.ts` and
+  `PreToolUse` / `PostToolUse` / `Stop` hooks. The guard's library default is off;
+  each host chooses its own default (see the file header).
+- **MCP** — a Model Context Protocol client (`agent-core/src/mcp`), lazy server
+  activation, connector setup in the CLI and the extension, and Bandit as an MCP server.
+- **Agent runner** — `services/agent-runner`, a service that runs agent turns as jobs
+  over a contract. Native tool calling there is off unless `AGENT_RUNNER_NATIVE_TOOLS=auto`.
+- **Graph runtime** — `agent-core/src/graph`: a DAG scheduler with loop-wrapped nodes,
+  per-node capability envelopes, completion contracts, a planner, and
+  checkpoint/resume. The CLI and the agent runner route graph-shaped prompts to it by
+  default (`BANDIT_GRAPH=0` / `RUNNER_GRAPH=0` turn that off).
+- **Learned skills** — `agent-core/src/learned-skills`: local `SKILL.md` skills and a
+  client for a gateway that stores and searches skills.
+
 ## In progress
 
-- **Opt-in observability** — OpenTelemetry traces + usage metrics from the CLI and the
-  extension to a collector *you* control. Off by default, redaction-first.
-- **Pre-tool security guard + hooks** — opt-in, in-process guardrails and custom hooks
-  that run before a tool executes.
-- **MCP** — Model Context Protocol client support and first-party connectors.
-- **Open-source release** — bringing the whole framework into the open under Apache 2.0.
+- **Graph runtime** — node envelopes are read-only in v1, only the CLI persists
+  checkpoints (runner graph runs cannot resume), and the routing threshold has not yet
+  been tuned against benchmark results.
+- **Model behaviour profiles** — the protocol, output budget, parallel-tool limit and
+  thinking default change what the harness does. The safe input budget, compaction
+  mode, prompting template and examples are parsed and displayed but not yet used.
 
 ## Next
 
-- **Robust CLI input layer** — a sturdier interactive composer under wrap, resize, and paste.
 - **More MCP connectors** — guided setup for common services.
-- **Agent runner** — running agents as longer-lived, orchestrated jobs.
+- **A microVM sandbox executor** — host-kit has the `SandboxExecutor` seam and a local
+  executor; the microVM executor is a placeholder that refuses to run until its remote
+  exec API exists.
 
 ## Exploring
 
