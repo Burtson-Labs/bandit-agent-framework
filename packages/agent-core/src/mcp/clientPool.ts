@@ -193,6 +193,10 @@ interface ServerEntry {
   cachedTools?: RemoteToolDef[];
   /** Set during connect to coalesce concurrent ensureConnected() calls. */
   pendingConnect?: Promise<void>;
+  /** cachedTools came from a prior session's disk cache, not this
+   *  server: re-list once a real connection is up so tools the server
+   *  added since then show up. */
+  primedFromDisk?: boolean;
 }
 
 /** Fired once after the pool successfully fetches a server's tool list
@@ -259,6 +263,7 @@ export class McpClientPool {
     const current = fingerprintServerConfig(name, entry.config);
     if (current !== fingerprint) {return;}
     entry.cachedTools = tools;
+    entry.primedFromDisk = true;
     // Status stays `idle` — we haven't actually spawned the server.
     // The cache exists purely so the enumeration path can answer
     // "what tools does this server expose?" without a child process.
@@ -346,7 +351,42 @@ export class McpClientPool {
       entry.pendingConnect = undefined;
     });
     await entry.pendingConnect;
-    return (entry.status as McpServerStatus).state === 'connected';
+    const connected = (entry.status as McpServerStatus).state === 'connected';
+    if (connected && entry.primedFromDisk) {
+      // The disk cache never expires on its own; the connection is up
+      // now (trust gate passed), so listing costs one RPC.
+      entry.primedFromDisk = false;
+      void this.refreshTools(name);
+    }
+    return connected;
+  }
+
+  /**
+   * Re-list a server's tools from the server itself, replacing the
+   * cached list (and, via onToolsDiscovered, the host's disk cache).
+   * Connects if needed, which goes through the trust gate — hosts call
+   * this in the background only for servers the user already trusts.
+   * On failure the previous list is kept, and a server that was not
+   * connected before is put back to its prior status so a failed
+   * background refresh never leaves it stuck in 'error'.
+   * Returns the new list, or null when nothing changed hands.
+   */
+  async refreshTools(name: string): Promise<RemoteToolDef[] | null> {
+    const entry = this.entries.get(name);
+    if (!entry || entry.status.state === 'disabled') {return null;}
+    const previousTools = entry.cachedTools;
+    const previousStatus = entry.status;
+    entry.cachedTools = undefined;
+    entry.primedFromDisk = false;
+    const tools = await this.discoverTools(name);
+    const current = this.entries.get(name);
+    if (current !== entry) {return null;}
+    if (tools.length === 0 && entry.status.state !== 'connected') {
+      entry.cachedTools = previousTools;
+      if (previousStatus.state !== 'connected') {entry.status = previousStatus;}
+      return null;
+    }
+    return tools;
   }
 
   /**

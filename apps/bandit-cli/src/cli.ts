@@ -123,6 +123,8 @@ import {
   loadApprovedMcpFingerprints,
   approveMcpFingerprint,
   loadMcpToolCache,
+  loadMcpToolCacheAges,
+  isMcpToolCacheStale,
   saveMcpToolEntry,
   pruneMcpToolCache,
   revokeMcpFingerprint,
@@ -2782,12 +2784,22 @@ async function repl(cwd: string, session: SessionStore, overrides: ConfigOverrid
     if (mcpPool.list().length === 0) return;
     try {
       const cache = await loadMcpToolCache();
+      const ages = await loadMcpToolCacheAges();
       const activeFingerprints = new Set<string>();
       for (const snap of mcpPool.snapshot()) {
         const fingerprint = fingerprintServerConfig(snap.name, snap.config);
         activeFingerprints.add(fingerprint);
         const cached = cache.get(fingerprint);
         if (cached) mcpPool.primeDiscoveryCache(snap.name, fingerprint, cached);
+        // The disk cache is keyed by local config only, so a remote server
+        // that gained tools (mcp.burtson.ai's media tools, say) kept
+        // serving a months-old list. Re-list stale entries in the
+        // background, but only for servers the user trusts "always": the
+        // trust gate then passes silently, so this never prompts.
+        if (cached && !snap.config.disabled && approvedFingerprints.has(fingerprint) &&
+            isMcpToolCacheStale(ages.get(fingerprint))) {
+          void mcpPool.refreshTools(snap.name).catch(() => { /* next session retries */ });
+        }
       }
       // Drop entries for servers that no longer exist or whose config
       // has changed — the file grows unbounded otherwise.

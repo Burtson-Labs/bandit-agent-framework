@@ -92,6 +92,29 @@ export async function loadMcpToolCache(): Promise<Map<string, McpRemoteToolDef[]
   return map;
 }
 
+/** Entries older than this are refreshed in the background at boot (trusted servers only). */
+export const MCP_TOOL_CACHE_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+
+/**
+ * When each cached tool list was last fetched, keyed by fingerprint.
+ * The fingerprint only covers the local config, so a remote server that
+ * adds tools keeps the same key; the age is what tells the host to ask
+ * again. A missing or unparseable timestamp counts as stale.
+ */
+export async function loadMcpToolCacheAges(): Promise<Map<string, number>> {
+  const file = await readCacheFile();
+  const map = new Map<string, number>();
+  for (const entry of file.entries) {
+    const t = Date.parse(entry.updatedAt ?? '');
+    map.set(entry.fingerprint, Number.isFinite(t) ? t : 0);
+  }
+  return map;
+}
+
+export function isMcpToolCacheStale(updatedAtMs: number | undefined, nowMs = Date.now(), maxAgeMs = MCP_TOOL_CACHE_MAX_AGE_MS): boolean {
+  return updatedAtMs === undefined || nowMs - updatedAtMs > maxAgeMs;
+}
+
 /**
  * Persist one server's tool list. Replaces the entry that shares the
  * same fingerprint; never grows unbounded because fingerprint changes

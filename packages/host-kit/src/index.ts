@@ -152,6 +152,9 @@ export {
 } from './mcpTrust';
 export {
   loadMcpToolCache,
+  loadMcpToolCacheAges,
+  isMcpToolCacheStale,
+  MCP_TOOL_CACHE_MAX_AGE_MS,
   saveMcpToolEntry,
   pruneMcpToolCache,
   mcpToolCachePath

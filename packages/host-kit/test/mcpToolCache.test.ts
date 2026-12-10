@@ -139,3 +139,14 @@ describe('pruneMcpToolCache', () => {
     await expect(pruneMcpToolCache(new Set(['anything']))).resolves.toBeUndefined();
   });
 });
+
+describe('isMcpToolCacheStale', () => {
+  it('treats entries past the max age, or with no timestamp, as stale', async () => {
+    const { isMcpToolCacheStale, MCP_TOOL_CACHE_MAX_AGE_MS } = await import('../src/mcpToolCache');
+    const now = Date.parse('2026-12-09T12:00:00Z');
+    expect(isMcpToolCacheStale(undefined, now)).toBe(true);
+    expect(isMcpToolCacheStale(0, now)).toBe(true);
+    expect(isMcpToolCacheStale(now - MCP_TOOL_CACHE_MAX_AGE_MS - 1, now)).toBe(true);
+    expect(isMcpToolCacheStale(now - 60_000, now)).toBe(false);
+  });
+});

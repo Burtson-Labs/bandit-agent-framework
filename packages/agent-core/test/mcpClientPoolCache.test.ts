@@ -105,6 +105,39 @@ describe('McpClientPool tool-list cache', () => {
     pool.primeDiscoveryCache('gmail', fp2, []);
     expect(pool.hasCachedTools('gmail')).toBe(false);
   });
+
+  it('refreshTools replaces a disk-primed list with what the server lists now', async () => {
+    const pool = new McpClientPool();
+    pool.register('slack', SLACK_CFG);
+    const fp = fingerprintServerConfig('slack', SLACK_CFG);
+    pool.primeDiscoveryCache('slack', fp, [{ name: 'post_message' }]);
+    const saved: string[][] = [];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const entry = (pool as any).entries.get('slack');
+    entry.client = { listTools: async () => ({ tools: [{ name: 'post_message' }, { name: 'generate_music' }] }) };
+    entry.status = { state: 'connected', toolCount: 1 };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (pool as any).onToolsDiscovered = (_n: string, _f: string, tools: Array<{ name: string }>) => saved.push(tools.map((t) => t.name));
+
+    const tools = await pool.refreshTools('slack');
+
+    expect(tools?.map((t) => t.name)).toEqual(['post_message', 'generate_music']);
+    expect((await pool.discoverTools('slack')).map((t) => t.name)).toContain('generate_music');
+    expect(saved).toEqual([['post_message', 'generate_music']]);
+  });
+
+  it('a failed refresh keeps the cached list and does not leave the server in error', async () => {
+    const pool = new McpClientPool();
+    pool.register('slack', SLACK_CFG);
+    const fp = fingerprintServerConfig('slack', SLACK_CFG);
+    pool.primeDiscoveryCache('slack', fp, [{ name: 'post_message' }]);
+
+    // No SDK child process in tests: connecting fails.
+    expect(await pool.refreshTools('slack')).toBeNull();
+
+    expect((await pool.discoverTools('slack')).map((t) => t.name)).toEqual(['post_message']);
+    expect(pool.snapshot().find((s) => s.name === 'slack')?.status.state).toBe('idle');
+  });
 });
 
 describe('fingerprintServerConfig for remote servers', () => {
