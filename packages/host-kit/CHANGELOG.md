@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.89
+
+- Program-identity risk rules (process-control, permission-change, privilege escalation, persistence, publish, history rewrite, network egress) match the program each command segment runs, not words inside its arguments: `cp a.png public/images/service-solar.png` and `git commit -m "service-solar, kill-switch"` are no longer floored to critical. Free text (`git commit/tag/stash -m`, `gh --title/--body`, `npm version -m`, echo/printf) no longer trips program or credential-path rules; redirect targets and real path operands still do. Wrappers (sudo, env, xargs, timeout, nohup), `sh -c`, interpreters and git `-c` keep whole-text matching, so `kill`, `systemctl`, `chmod`, `npm publish` and secrets reads are caught as before.
+- `gh -R owner/repo run view` (global `-R`/`--repo` before the subcommand) classifies as read-only.
+- `pnpm add -g` is now caught as a global install (critical); it was rated a project dependency install.
+- New export `commandOperandWords(cmd, args)`: the path-like operand words of a command line with free text removed, for hosts' own path checks.
+
 ## 0.4.88
 
 - File and command deny rules also cover writes inside literal shell command strings through agent-core 1.6.125, even when the shell itself has an allow rule.
