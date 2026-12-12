@@ -202,6 +202,7 @@ export {
 export {
   classifyRisk,
   criticalFindings,
+  commandOperandWords,
   type RiskTier,
   type RiskAssessment,
   type RiskContext

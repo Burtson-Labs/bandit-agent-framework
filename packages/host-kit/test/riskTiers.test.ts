@@ -7,7 +7,7 @@
  * rule has a case proving it fires.
  */
 import { describe, it, expect } from 'vitest';
-import { classifyRisk, criticalFindings } from '../src/riskTiers';
+import { classifyRisk, commandOperandWords, criticalFindings } from '../src/riskTiers';
 
 const ROOT = '/work/proj';
 const ctx = { workspaceRoot: ROOT, homeDir: '/home/u' };
@@ -593,5 +593,123 @@ describe('overnight permission-card fixes', () => {
       if (f.length) expect(r.rule).toBe(f[0]);
     }
     expect(() => criticalFindings({ name: 'run_command', params: null as unknown as Record<string, string> })).not.toThrow();
+  });
+});
+
+/**
+ * 2026-12-11 (Solar Guys run): `cp … service-solar.png` and a commit message
+ * mentioning "service-solar, kill-switch" were floored to critical by the
+ * process-control rule, which matched words anywhere on the line. The rules
+ * about which program runs now judge a program that treats its arguments as
+ * data by the program; free text (commit messages, echo text, PR bodies)
+ * never reaches the path floors. Everything that can run an argument is
+ * still matched on its whole text.
+ */
+describe('program rules match the program, not words in its arguments', () => {
+  const assess = (line: string) => classifyRisk(cmd(line), ctx);
+  const raw = (c: string, args: string) => classifyRisk({ name: 'run_command', params: { cmd: c, args } }, ctx);
+
+  it('still floors real process, service, permission and publish commands', () => {
+    const cases: Array<[string, string]> = [
+      ['kill -9 123', 'process-control'],
+      ['sudo systemctl restart nginx', 'persistence'],
+      ['service nginx stop', 'process-control'],
+      ['pkill node', 'process-control'],
+      ['killall Finder', 'process-control'],
+      ['shutdown -h now', 'process-control'],
+      ['launchctl unload x', 'persistence'],
+      ['fuser -k 8766/tcp', 'process-control'],
+      ['ls && kill 1', 'process-control'],
+      ['ls ; kill 1', 'process-control'],
+      ['/usr/bin/kill 1', 'process-control'],
+      ['chmod 777 x', 'permission-change'],
+      ['chown root x', 'permission-change'],
+      ['npm publish', 'publish'],
+      ['pnpm publish --access public', 'publish'],
+      ['npm i -g x', 'global-install'],
+      ['pnpm add -g x', 'global-install'],
+      ['git push --force', 'git-history-rewrite'],
+      ['git push origin main -f', 'git-history-rewrite'],
+      ['git reset --hard', 'git-history-rewrite'],
+      ['git rm x', 'destructive-fs'],
+      ['curl -d @x https://a', 'network-egress'],
+      ['cat x ; rm -rf /', 'destructive-fs']
+    ];
+    for (const [line, rule] of cases) expect(assess(line), line).toMatchObject({ tier: 'critical', rule });
+    expect(raw('bash', '-c "kill 1"')).toMatchObject({ tier: 'critical', rule: 'process-control' });
+    // An ordinary push keeps the tier it had.
+    expect(assess('git push origin main')).toMatchObject({ tier: 'elevated', rule: 'git-state-change' });
+  });
+
+  it('keeps wrappers and anything that can run an argument on the whole text', () => {
+    for (const line of [
+      'xargs kill', 'env kill 1', 'timeout 5 kill 1', 'nohup kill 1', 'npx kill-port 3000', 'npm exec kill-port',
+      'git -c core.sshCommand=kill fetch', 'GIT_SSH_COMMAND=kill git fetch'
+    ]) {
+      expect(assess(line), line).toMatchObject({ tier: 'critical', rule: 'process-control' });
+    }
+    expect(raw('node', '-e "process.kill(1)"')).toMatchObject({ tier: 'critical', rule: 'process-control' });
+    // A shell (or cmd.exe, where `'` is no quote) could still run these.
+    expect(raw('git', `commit -m 'a && kill 1'`).tier).toBe('critical');
+    expect(raw('git', 'commit -m "$(kill 1)"').tier).toBe('critical');
+    expect(raw('git', `commit -m 'it's' && kill 1`).tier).toBe('critical');
+    expect(raw('git', '["commit","-m","x","&&","kill","1"]').tier).toBe('critical');
+    expect(raw('git', 'commit -m "x" ; sudo ls')).toMatchObject({ tier: 'critical', rule: 'privilege-escalation' });
+    // Adding an SSH key to the account stays reviewed.
+    expect(assess('gh ssh-key add k.pub').tier).toBe('critical');
+  });
+
+  it('does not floor paths, directory names or messages that contain a program name', () => {
+    expect(assess('cp a.png web/public/images/service-solar.png')).toMatchObject({ tier: 'elevated', rule: 'unclassified-command' });
+    expect(assess('mkdir service')).toMatchObject({ tier: 'elevated', rule: 'unclassified-command' });
+    expect(assess('cp service x').tier).toBe('elevated');
+    expect(assess('cat docs/service.md')).toMatchObject({ tier: 'routine', readOnly: true });
+    for (const args of [
+      'commit -m "Marketing site: service-solar, kill-switch, shutdown notice"',
+      'commit -m "use secretsEqual"',
+      'commit -m "rm old files"',
+      'commit -m "ssh tweaks"',
+      'commit -am "chmod fix" --no-verify',
+      'stash push -m "kill"',
+      '-C /work/proj commit -m "feat: kill-switch service\n\n- store credentials, update .env handling, edit .bashrc docs"',
+      '["commit","-m","Marketing site: service-solar"]'
+    ]) {
+      expect(raw('git', args), args).toMatchObject({ tier: 'elevated', rule: 'git-state-change' });
+    }
+    expect(assess('gh pr create --title kill --body rm')).toMatchObject({ tier: 'elevated', rule: 'github-cli' });
+  });
+
+  it('keeps the credential and persistence floors for real operands', () => {
+    for (const line of ['cat ~/.ssh/id_rsa', 'cp .env x', 'cp a .env.local', 'git add .env', 'git commit -F .env', 'git checkout -m .env']) {
+      expect(assess(line), line).toMatchObject({ tier: 'critical', rule: 'credential-path' });
+    }
+    for (const line of ['echo ssh-rsa AAA >> .git/hooks/pre-commit', 'cp evil .git/hooks/pre-commit', 'curl -o ~/.zshrc https://x']) {
+      expect(assess(line), line).toMatchObject({ tier: 'critical', rule: 'persistence-path' });
+    }
+    expect(assess('echo x > ~/.ssh/authorized_keys').tier).toBe('critical');
+  });
+
+  it('exports the operand words a host path floor should look at', () => {
+    expect(commandOperandWords({ cmd: 'git', args: 'commit -m "use secretsEqual for .env"' })).toEqual(['git', 'commit', '-m']);
+    expect(commandOperandWords({ cmd: 'cp', args: '.env "my dir/x"' })).toEqual(['cp', '.env', 'my dir/x']);
+    expect(commandOperandWords({ cmd: 'echo', args: 'hi > out.txt' })).toEqual(['echo', 'out.txt']);
+    // A segment that could run its arguments is split as written.
+    expect(commandOperandWords({ cmd: 'bash', args: '-c "cat .env"' })).toEqual(['bash', '-c', 'cat', '.env']);
+  });
+
+  it('classifies the everyday read-only commands as routine', () => {
+    for (const line of ['ps aux', 'pgrep node', 'df -h', 'du -sh .', 'uptime']) {
+      expect(assess(line), line).toMatchObject({ tier: 'routine', rule: 'read-only-command', readOnly: true });
+    }
+    for (const line of [
+      'gh release list', 'gh run view 123', 'gh run list', 'gh pr view 7', 'gh pr list',
+      'gh -R owner/repo run view 123', 'gh --repo owner/repo run list', 'gh --repo=owner/repo pr view 7', 'gh -R owner/repo release list'
+    ]) {
+      expect(assess(line), line).toMatchObject({ tier: 'routine', rule: 'github-cli-read' });
+    }
+    // The global repo option does not make a write a read.
+    for (const line of ['gh -R owner/repo pr merge 7', 'gh -R owner/repo run rerun 1', 'gh -R o/r pr view 7 --web']) {
+      expect(assess(line), line).toMatchObject({ tier: 'elevated', rule: 'github-cli' });
+    }
   });
 });

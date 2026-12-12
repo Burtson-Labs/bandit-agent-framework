@@ -34,6 +34,7 @@ import * as os from 'os';
 import * as fs from 'fs';
 import { isKnownLocalMcpTool, READ_ONLY_TOOLS } from './permissions';
 import { patchTargets } from './patchTargets';
+import { tokenizeCommand } from '@burtson-labs/agent-core';
 
 export type RiskTier = 'routine' | 'elevated' | 'critical';
 
@@ -273,11 +274,25 @@ const GH_READ_VERBS = new Set(['view', 'list', 'status', 'checks', 'diff']);
 /** `gh api` options that take the next word as their value. */
 const GH_API_VALUE_FLAGS = new Set(['-H', '--header', '-q', '--jq', '-t', '--template', '--hostname', '--cache', '-p', '--preview']);
 
+/**
+ * The gh noun and verb, past the global repository option (`gh -R o/r run
+ * view 1`, `gh --repo=o/r pr list`), which only picks the repository.
+ */
+function ghSubcommand(argv: string[]): { noun: string; verb: string; index: number } {
+  let i = 1;
+  while (i < argv.length) {
+    const a = argv[i];
+    if (a === '-R' || a === '--repo') i += 2;
+    else if (/^--repo=/.test(a) || /^-R./.test(a)) i += 1;
+    else break;
+  }
+  return { noun: argv[i] ?? '', verb: argv[i + 1] ?? '', index: i };
+}
+
 function isGhRead(argv: string[]): boolean {
   if (argv[0] !== 'gh') return false;
-  const noun = argv[1] ?? '';
-  const verb = argv[2] ?? '';
-  const rest = argv.slice(2);
+  const { noun, verb, index } = ghSubcommand(argv);
+  const rest = argv.slice(index + 1);
   if (rest.some((a) => a === '-w' || /^--web(=|$)/.test(a))) return false;
   if (noun === 'search') return verb !== '' && !verb.startsWith('-');
   if (noun === 'auth') return verb === 'status';
@@ -285,7 +300,7 @@ function isGhRead(argv: string[]): boolean {
   if (GH_READ_NOUNS.has(noun)) return GH_READ_VERBS.has(verb);
   if (noun === 'api') {
     let target = '';
-    for (let i = 2; i < argv.length; i++) {
+    for (let i = index + 1; i < argv.length; i++) {
       const a = argv[i];
       if (/^--(field|raw-field|input)(=|$)/.test(a) || /^-[fF]/.test(a)) return false;
       if (a === '-X' || a === '--method') {
@@ -307,13 +322,46 @@ function isGhRead(argv: string[]): boolean {
   return false;
 }
 
-interface CommandRule { id: string; why: string; test: (cmd: string, argv: string[]) => boolean; }
+interface CommandRule {
+  id: string;
+  why: string;
+  /** Matches the text of a segment that may run its arguments (and, for a
+   *  rule without `strict`, the whole line's other segments too). */
+  test: (cmd: string, argv: string[]) => boolean;
+  /**
+   * The rule for a strict segment: a program that treats its arguments as
+   * data (DATA_ARG_PROGRAMS), argv with free text removed. Absent means no
+   * such program can trigger the rule — it is about which program runs, and
+   * these programs are not it.
+   */
+  strict?: (argv: string[]) => boolean;
+}
+
+const JS_PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn']);
+
+function gitHistoryRewrite(c: string, argv: string[]): boolean {
+  return /\bgit\b[\s\S]*\bpush\b[\s\S]*(--force\b|--force-with-lease\b|\s-f\b)/.test(c) ||
+    /\bgit\b[\s\S]*\breset\b[\s\S]*--hard\b/.test(c) ||
+    /\bgit\b[\s\S]*\bclean\b[\s\S]*-[a-z]*f/.test(c) ||
+    /\bgit\b[\s\S]*\b(filter-branch|reflog\s+expire)\b/.test(c) ||
+    gitRebaseRewrites(c, argv);
+}
+
+const GLOBAL_INSTALL_JS = (c: string) =>
+  /\bnpm\b[\s\S]*\b(i|install|add)\b[\s\S]*\s(-g|--global)\b/.test(c) || /\b(pnpm|yarn)\b[\s\S]*\bglobal\b/.test(c) ||
+  // `pnpm add -g` / `yarn add --global` are global too.
+  /\b(pnpm|yarn)\b[\s\S]*\b(add|install|i)\b[\s\S]*\s(-g|--global)\b/.test(c);
+const PUBLISH_JS = (c: string) => /\b(npm|pnpm|yarn)\b[\s\S]*\bpublish\b/.test(c);
+const CURL_EGRESS = (c: string) =>
+  /\b(curl|wget)\b[\s\S]*(-d\b|--data\b|-F\b|--form\b|-T\b|--upload-file\b|-X\s*(POST|PUT|PATCH|DELETE))/i.test(c);
 
 const CRITICAL_COMMAND_RULES: CommandRule[] = [
   {
     id: 'destructive-fs',
     why: 'Deletes or overwrites files irreversibly.',
-    test: (c) => /\b(rm|rmdir|shred|srm)\b/.test(c) || /\bdd\b/.test(c) || /\bmkfs\b/.test(c)
+    test: (c) => /\b(rm|rmdir|shred|srm)\b/.test(c) || /\bdd\b/.test(c) || /\bmkfs\b/.test(c),
+    // `git rm` deletes tracked files; a commit message that says "rm" does not.
+    strict: (a) => a[0] === 'git' && gitSubcommand(a).sub === 'rm'
   },
   {
     // The 2026-10-29 trojanized-extension playbook: a reverse SSH tunnel or
@@ -360,37 +408,35 @@ const CRITICAL_COMMAND_RULES: CommandRule[] = [
   {
     id: 'git-history-rewrite',
     why: 'Rewrites git history or discards committed work — hard to recover.',
-    test: (c, argv) =>
-      /\bgit\b[\s\S]*\bpush\b[\s\S]*(--force\b|--force-with-lease\b|\s-f\b)/.test(c) ||
-      /\bgit\b[\s\S]*\breset\b[\s\S]*--hard\b/.test(c) ||
-      /\bgit\b[\s\S]*\bclean\b[\s\S]*-[a-z]*f/.test(c) ||
-      /\bgit\b[\s\S]*\b(filter-branch|reflog\s+expire)\b/.test(c) ||
-      gitRebaseRewrites(c, argv)
+    test: gitHistoryRewrite,
+    strict: (a) => a[0] === 'git' && gitHistoryRewrite(a.join(' '), a)
   },
   {
     id: 'global-install',
     why: 'Installs software outside this project, affecting your whole machine.',
     test: (c) =>
-      /\bnpm\b[\s\S]*\b(i|install|add)\b[\s\S]*\s(-g|--global)\b/.test(c) ||
-      /\b(pnpm|yarn)\b[\s\S]*\bglobal\b/.test(c) ||
+      GLOBAL_INSTALL_JS(c) ||
       /\bbrew\b[\s\S]*\b(install|upgrade|uninstall)\b/.test(c) ||
       /\b(pipx|gem)\b[\s\S]*\binstall\b/.test(c) ||
       /\bpip3?\b[\s\S]*\binstall\b(?![\s\S]*(-r|--requirement|-e\b))/.test(c) ||
       /\bcargo\b[\s\S]*\binstall\b/.test(c) ||
-      /\bgo\b[\s\S]*\binstall\b/.test(c)
+      /\bgo\b[\s\S]*\binstall\b/.test(c),
+    strict: (a) => JS_PACKAGE_MANAGERS.has(a[0]) && GLOBAL_INSTALL_JS(a.join(' '))
   },
   {
     id: 'publish',
     why: 'Publishes a package or release to a public registry.',
-    test: (c) => /\b(npm|pnpm|yarn)\b[\s\S]*\bpublish\b/.test(c) || /\bcargo\b[\s\S]*\bpublish\b/.test(c) || /\btwine\b[\s\S]*\bupload\b/.test(c)
+    test: (c) => /\b(npm|pnpm|yarn)\b[\s\S]*\bpublish\b/.test(c) || /\bcargo\b[\s\S]*\bpublish\b/.test(c) || /\btwine\b[\s\S]*\bupload\b/.test(c),
+    strict: (a) => JS_PACKAGE_MANAGERS.has(a[0]) && PUBLISH_JS(a.join(' '))
   },
   {
     id: 'network-egress',
     why: 'Sends data off this machine.',
     test: (c) =>
-      /\b(curl|wget)\b[\s\S]*(-d\b|--data\b|-F\b|--form\b|-T\b|--upload-file\b|-X\s*(POST|PUT|PATCH|DELETE))/i.test(c) ||
+      CURL_EGRESS(c) ||
       /\b(scp|sftp|rsync)\b[\s\S]*:/.test(c) ||
-      /\b(nc|netcat|ncat|telnet)\b/.test(c)
+      /\b(nc|netcat|ncat|telnet)\b/.test(c),
+    strict: (a) => a[0] === 'curl' && CURL_EGRESS(a.join(' '))
   },
   {
     id: 'process-control',
@@ -515,6 +561,275 @@ function commandParts(params: Record<string, string>): { full: string; argv: str
     argv[0] = argv[0].split('/').pop() ?? argv[0];
   }
   return { full, argv };
+}
+
+/**
+ * Programs whose arguments are data: file paths, patterns, messages. None of
+ * them runs an argument as a command line with the options a model can hand
+ * them here, so the critical rules that ask WHICH PROGRAM runs judge them by
+ * the program, not by the words in their arguments: `cp a.png
+ * public/service-solar.png`, `mkdir service` and `git commit -m "kill-switch"`
+ * kill nothing (2026-12-11 Solar Guys run). Deliberately NOT here, so their
+ * whole argument text is still matched: wrappers and anything that can run an
+ * argument (`sudo`, `env`, `xargs`, `timeout`, `nohup`, `find`, `sh -c`,
+ * `python -c`, `node -e`, `npx`, `ssh host cmd`, `osascript`), tools with an
+ * exec option (`tar --to-command`, `zip -TT`, `sort --compress-program`,
+ * `rg --pre`, `wget --use-askpass`, `sed e`, `awk system()`, `prettier
+ * --plugin`), and every program a critical rule is about (`kill`, `chmod`,
+ * `rm`, `launchctl`, …), which therefore still match exactly as before.
+ */
+const DATA_ARG_PROGRAMS = new Set([
+  'cp', 'mv', 'ln', 'mkdir', 'touch', 'cat', 'ls', 'head', 'tail', 'wc', 'uniq', 'cut', 'tr', 'diff', 'cmp', 'comm',
+  'grep', 'egrep', 'fgrep', 'echo', 'printf', 'pwd', 'which', 'jq', 'yq', 'base64', 'shasum', 'sha256sum', 'md5', 'md5sum',
+  ...INSPECTION_COMMANDS,
+  // Conditionally: see segmentRunsArguments.
+  'git', 'gh', 'npm', 'pnpm', 'yarn', 'curl'
+]);
+
+/** Subcommands that run a program or script named on the command line. */
+const RUNNER_SUBCOMMANDS: Record<string, Set<string>> = {
+  npm: new Set(['exec', 'x', 'run', 'run-script', 'rum', 'urn', 'start', 'restart', 'stop', 'test', 't', 'tst', 'init', 'create', 'innit', 'explore']),
+  pnpm: new Set(['exec', 'dlx', 'run', 'run-script', 'start', 'test', 't', 'tst', 'create', 'init']),
+  yarn: new Set(['exec', 'dlx', 'run', 'start', 'test', 'create', 'init', 'node']),
+  // `ssh-key` is not a runner, but adding a key grants access: kept on the
+  // whole-text rules (remote-access) as before.
+  gh: new Set(['alias', 'extension', 'extensions', 'ext', 'codespace', 'cs', 'ssh-key']),
+  git: new Set(['bisect', 'submodule', 'config', 'difftool', 'mergetool', 'filter-branch', 'filter-repo', 'rebase', 'daemon', 'instaweb', 'send-email', 'credential', 'archimport', 'cvsimport', 'svn', 'p4'])
+};
+
+/**
+ * Message options whose value is free text (`git commit -m`, `gh pr create
+ * --body`, `npm version -m`). Paths are never free text: `git commit -F .env`
+ * reads that file and stays a credential read.
+ */
+const MESSAGE_FLAGS: Record<string, { long: Set<string>; short: string }> = {
+  git: { long: new Set(['--message']), short: 'm' },
+  gh: { long: new Set(['--title', '--body', '--notes', '--subject', '--message', '--description']), short: 'tbn' },
+  npm: { long: new Set(['--message']), short: 'm' },
+  pnpm: { long: new Set(['--message']), short: 'm' },
+  yarn: { long: new Set(['--message']), short: 'm' }
+};
+
+/** git subcommands whose `-m` / `--message` value is a message. */
+const GIT_MESSAGE_SUBCOMMANDS = new Set(['commit', 'tag', 'merge', 'stash', 'notes', 'commit-tree']);
+
+interface Segment {
+  /** Program first, env assignments kept (a strict segment has none). */
+  argv: string[];
+  /** The segment as written, quotes included: what the whole-text rules match. */
+  raw: string;
+  /** True when the program is known to treat its arguments as data. */
+  strict: boolean;
+  /** Indices in argv of free-text words (message values, echo text). */
+  free: Set<number>;
+  /** Redirect targets (`> file`): always operands, never free text. */
+  targets: string[];
+}
+
+function binName(word: string): string {
+  return (word.split(/[\\/]/).pop() ?? word).replace(/\.exe$/i, '');
+}
+
+/**
+ * Whether quoting in the line is balanced, mirroring tokenizeCommand. An
+ * unbalanced quote swallows the rest of the line into one word, which must
+ * not turn a trailing `&& kill 1` into a commit message.
+ */
+function quotesBalanced(line: string): boolean {
+  let quote: string | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote === "'") {
+      if (c === "'") quote = null;
+    } else if (quote === '"') {
+      if (c === '\\') i++;
+      else if (c === '"') quote = null;
+    } else if (c === '\\') i++;
+    else if (c === "'" || c === '"') quote = c;
+  }
+  return quote === null;
+}
+
+/** The free-text word indices of one simple command (program first). */
+function freeTextIndices(argv: string[]): Set<number> {
+  const free = new Set<number>();
+  const program = binName(argv[0] ?? '');
+  if (program === 'echo' || program === 'printf') {
+    for (let i = 1; i < argv.length; i++) free.add(i);
+    return free;
+  }
+  const flags = MESSAGE_FLAGS[program];
+  if (!flags) return free;
+  // `-m` is a message only where it takes one: `git checkout -m <path>` is a
+  // merge flag followed by a path, `npm install -m` is not a message.
+  if (program === 'git' && !GIT_MESSAGE_SUBCOMMANDS.has(gitSubcommand(argv).sub)) return free;
+  if (program !== 'git' && program !== 'gh' && !argv.slice(1).includes('version')) return free;
+  for (let i = 1; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--') break;
+    if (flags.long.has(a)) {
+      if (i + 1 < argv.length) free.add(++i);
+      continue;
+    }
+    const eq = a.indexOf('=');
+    if (a.startsWith('--') && eq > 0 && flags.long.has(a.slice(0, eq))) {
+      free.add(i);
+      continue;
+    }
+    // `-m msg`, `-am msg` (cluster ending in the flag), `-mmsg`.
+    const short = /^-([a-zA-Z]*)$/.exec(a);
+    if (short && short[1] && flags.short.includes(short[1][short[1].length - 1])) {
+      if (i + 1 < argv.length) free.add(++i);
+      continue;
+    }
+    if (/^-[a-zA-Z]/.test(a) && !a.startsWith('--') && flags.short.includes(a[1]) && a.length > 2) free.add(i);
+  }
+  return free;
+}
+
+/**
+ * Whether a data-argument program is, in this call, running something it was
+ * handed: a runner subcommand (`npm exec`, `gh alias`, `git submodule
+ * foreach`), injected git config (`-c core.sshCommand=…`, `--exec-path`), or
+ * an exec flag.
+ */
+function segmentRunsArguments(argv: string[]): boolean {
+  const program = binName(argv[0] ?? '');
+  if (program === 'git') {
+    const { sub, configInjected } = gitSubcommand(argv);
+    if (configInjected || argv.some((a) => /^--(exec-path|upload-pack|receive-pack|exec)(=|$)/.test(a))) return true;
+    return RUNNER_SUBCOMMANDS.git.has(sub);
+  }
+  if (program === 'gh') return RUNNER_SUBCOMMANDS.gh.has(ghSubcommand(argv).noun);
+  const runners = RUNNER_SUBCOMMANDS[program];
+  if (runners) {
+    const sub = argv.slice(1).find((a) => !a.startsWith('-')) ?? '';
+    return runners.has(sub) || argv.slice(1).some((a) => EXEC_FLAG.test(a));
+  }
+  if (program === 'curl') return argv.slice(1).some((a) => /^(-K|--config)(=|$)/.test(a) || /^-[a-zA-Z]*K/.test(a));
+  return false;
+}
+
+/**
+ * Free text that a shell could still execute: command substitution, or a
+ * single-quoted operator (cmd.exe, which run_command uses on Windows, does
+ * not treat `'` as a quote). Such a word keeps its segment on the
+ * whole-text rules.
+ */
+function freeWordIsCode(value: string, raw: string): boolean {
+  if (/`|\$\(/.test(value)) return true;
+  return raw.includes("'") && /[&|<>^]/.test(value);
+}
+
+/**
+ * The simple commands in a run_command call, split on shell operators. Uses
+ * agent-core's tokenizer (quotes, escapes, operators). `args` given as a JSON
+ * array is the CLI's argv form: each element is one literal word. Anything
+ * that cannot be read with confidence (unbalanced quotes, env assignments
+ * in front of the program, a wrapper) is a non-strict segment, which the
+ * rules judge on its whole text exactly as before.
+ */
+function commandSegments(params: Record<string, string>): Segment[] {
+  try {
+    return readSegments(params);
+  } catch {
+    // Unreadable: the whole line, judged as written (the pre-2026-12-11 rule).
+    const { full, argv } = commandParts(params);
+    return [{ argv, raw: full, strict: false, free: new Set<number>(), targets: [] }];
+  }
+}
+
+function readSegments(params: Record<string, string>): Segment[] {
+  const rawCmd = (params.cmd ?? '').trim();
+  const rawArgs = (params.args ?? '').trim();
+  type Word = { value: string; raw: string; target?: boolean };
+  const groups: Word[][] = [[]];
+  const push = (w: Word) => groups[groups.length - 1].push(w);
+  const split = () => groups.push([]);
+  let balanced = true;
+  let jsonArgs: string[] | undefined;
+  if (rawArgs.startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(rawArgs);
+      if (Array.isArray(parsed) && parsed.every((a) => typeof a === 'string')) jsonArgs = parsed as string[];
+    } catch {
+      /* not JSON: a plain argument string */
+    }
+  }
+  const tokenizeInto = (text: string) => {
+    if (!quotesBalanced(text)) balanced = false;
+    const tokens = tokenizeCommand(text);
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i];
+      if (t.kind === 'op') {
+        if (t.value === '>' || t.value === '>>' || t.value === '<') {
+          // A redirect target is a path operand of the same command.
+          const next = tokens[i + 1];
+          if (next?.kind === 'word') {
+            push({ value: next.value, raw: `${t.value} ${next.raw}`, target: true });
+            i++;
+          }
+        } else split();
+      } else push({ value: t.value, raw: t.raw });
+    }
+  };
+  if (jsonArgs) {
+    tokenizeInto(rawCmd);
+    for (const a of jsonArgs) {
+      if (SHELL_OPERATORS.has(a) && a !== '>' && a !== '>>' && a !== '<' && a !== '2>') split();
+      else push({ value: a, raw: /[\s'"]/.test(a) ? JSON.stringify(a) : a });
+    }
+  } else {
+    tokenizeInto(`${rawCmd}${rawArgs ? ' ' + rawArgs : ''}`);
+  }
+  return groups
+    .filter((g) => g.length > 0)
+    .map((words) => {
+      const argWords = words.filter((w) => !w.target);
+      const argv = argWords.map((w) => w.value);
+      const targets = words.filter((w) => w.target).map((w) => w.value);
+      const raw = words.map((w) => w.raw).join(' ');
+      const program = binName(argv[0] ?? '');
+      let strict = balanced && DATA_ARG_PROGRAMS.has(program) && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[0] ?? '') && !segmentRunsArguments(argv);
+      const free = strict ? freeTextIndices(argv) : new Set<number>();
+      if (strict) {
+        for (const i of free) {
+          if (freeWordIsCode(argv[i], argWords[i]?.raw ?? '')) strict = false;
+        }
+      }
+      // Rules read argv[0] as a bare program name (`/usr/bin/git` → `git`).
+      const head = strict ? program : (argv[0] ?? '').split('/').pop() ?? '';
+      return { argv: argv.length ? [head, ...argv.slice(1)] : argv, raw, strict, free: strict ? free : new Set<number>(), targets };
+    });
+}
+
+/** argv of a strict segment without its free-text words. */
+function operandArgv(seg: Segment): string[] {
+  return [...seg.argv.filter((_a, i) => !seg.free.has(i)), ...seg.targets];
+}
+
+/**
+ * The words of a run_command call that can name a file or a program: every
+ * word except free text (commit messages, `echo` text, `--body` values) of a
+ * program that treats its arguments as data. Segments that could run their
+ * arguments are split on whitespace as written, as before. This is what the
+ * credential and persistence path checks look at, so `git commit -m "use
+ * secretsEqual for .env tokens"` is not a credential read while `cp .env x`
+ * and `git commit -F .env` still are. Exported so hosts with their own
+ * path floors (the CLI's sensitive-path rule) can share it.
+ */
+export function commandOperandWords(params: Record<string, string>): string[] {
+  try {
+    const out: string[] = [];
+    for (const seg of commandSegments(params ?? {})) {
+      if (seg.strict) out.push(...operandArgv(seg));
+      else out.push(...seg.raw.split(/\s+/).filter(Boolean).map(stripQuotes));
+    }
+    return out;
+  } catch {
+    // Never less than the old whitespace split.
+    return commandParts(params ?? {}).full.split(/\s+/).filter(Boolean).map(stripQuotes);
+  }
 }
 
 function expandHome(rawPath: string, ctx: RiskContext): string {
@@ -666,7 +981,7 @@ function credentialVerdict(name: string, params: Record<string, string>, ctx: Ri
   let reading = CONTENT_READ_TOOLS.has(name);
   if (cmd) {
     const bin = cmd.argv[0] ?? '';
-    const tokens = cmd.full.split(/\s+/).filter(Boolean).map(stripQuotes);
+    const tokens = commandOperandWords(params);
     const plain = !hasShellOperator(cmd.argv) && !readOnlyCommandWrites(cmd.argv);
     listing = plain && LISTING_COMMANDS.has(bin);
     reading = plain && CONTENT_READ_COMMANDS.has(bin);
@@ -715,7 +1030,7 @@ function touchesPersistence(name: string, params: Record<string, string>, ctx: R
   // The ssh client reading its own ~/.ssh/config is not a write to it
   // (`-E <file>` appends a log, so that one still counts).
   if (cmd) {
-    const tokens = cmd.full.split(/\s+/).filter(Boolean).map(stripQuotes);
+    const tokens = commandOperandWords(params);
     tokens.forEach((t, i) => {
       if (cmd.argv[0] === 'ssh' && SSH_DIR.test(normalizedPath(t, ctx)) && tokens[i - 1] !== '-E' && !t.startsWith('-E')) return;
       values.push(t);
@@ -762,9 +1077,15 @@ function analyzeCritical(name: string, params: Record<string, string>, ctx: Risk
   if (escapes.includes('outside') && credential !== 'list' && credential !== 'adjacent') findings.push('outside-workspace');
   if (name === 'delete_file') findings.push('delete');
   if (cmd && cmd.full) {
+    // Inspection commands are judged by the program, not its arguments.
+    // Otherwise each simple command is judged on its own: a program that
+    // treats its arguments as data by the rule's `strict` test, anything
+    // else on its whole text as written.
+    const segments = inspection ? [] : commandSegments(params);
     for (const rule of CRITICAL_COMMAND_RULES) {
-      // Inspection commands are judged by the program, not its arguments.
-      const hit = inspection ? rule.test(cmd.argv[0] ?? '', cmd.argv) : rule.test(cmd.full, cmd.argv);
+      const hit = inspection
+        ? rule.test(cmd.argv[0] ?? '', cmd.argv)
+        : segments.some((seg) => (seg.strict ? rule.strict?.(operandArgv(seg)) ?? false : rule.test(seg.raw, seg.argv)));
       if (hit) findings.push(rule.id);
     }
   }
