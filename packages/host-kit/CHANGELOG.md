@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.90
+
+- A shell operator inside a quoted argument no longer makes a `run_command` call `compound-command`: `git commit -m "fix A & B; tidy"`, `gh pr create --title "A & B"` and `grep -n "a | b" src` are one program with one argument each (run_command's executor strips the quotes and runs no shell), so they get their ordinary tier instead of going to review. Operators count only as unquoted words; elements of a JSON-array `args` never count. `ls && rm x`, `cat a | sh`, `echo x > f`, `git commit -m "x" && git push` and any line with unbalanced quotes are still compound, and the critical rules still see a command chained behind an unquoted operator.
+- On win32 single quotes are plain characters (cmd.exe), so `-m 'a & b'` stays compound there; double quotes quote on every platform. `RiskContext.platform` (default: the current process) selects this.
+
 ## 0.4.89
 
 - Program-identity risk rules (process-control, permission-change, privilege escalation, persistence, publish, history rewrite, network egress) match the program each command segment runs, not words inside its arguments: `cp a.png public/images/service-solar.png` and `git commit -m "service-solar, kill-switch"` are no longer floored to critical. Free text (`git commit/tag/stash -m`, `gh --title/--body`, `npm version -m`, echo/printf) no longer trips program or credential-path rules; redirect targets and real path operands still do. Wrappers (sudo, env, xargs, timeout, nohup), `sh -c`, interpreters and git `-c` keep whole-text matching, so `kill`, `systemctl`, `chmod`, `npm publish` and secrets reads are caught as before.

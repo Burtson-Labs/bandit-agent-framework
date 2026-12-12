@@ -474,6 +474,73 @@ describe('overnight permission-card fixes', () => {
     expect(assess('grep -E a|b src').tier).toBe('routine');
   });
 
+  describe('operators inside a quoted argument (0.4.90)', () => {
+    const on = (platform: NodeJS.Platform) => (c: string, args: string) =>
+      classifyRisk({ name: 'run_command', params: { cmd: c, args } }, { ...ctx, platform });
+    const posix = on('darwin');
+    const win = on('win32');
+
+    it('is one argument, not a chain', () => {
+      expect(posix('git', 'commit -m "fix A & B; tidy"')).toMatchObject({ tier: 'elevated', rule: 'git-state-change' });
+      expect(posix('git', "commit -m 'fix A & B; tidy'")).toMatchObject({ tier: 'elevated', rule: 'git-state-change' });
+      expect(posix('git', 'commit -am "a && b || c > d"')).toMatchObject({ rule: 'git-state-change' });
+      expect(posix('gh', 'pr create --title "A & B" --body "x; y | z"').rule).not.toBe('compound-command');
+      expect(posix('grep', '-n "a | b" src')).toMatchObject({ tier: 'routine', rule: 'read-only-command' });
+      expect(posix('echo', '"x > y"')).toMatchObject({ tier: 'routine', rule: 'read-only-command' });
+      expect(posix('git', 'log --format "|" -1')).toMatchObject({ tier: 'routine', rule: 'git-read' });
+      // An escaped operator is a literal argument too.
+      expect(posix('git', 'commit -m fix \\& tidy').rule).toBe('git-state-change');
+    });
+
+    it('never counts an element of a JSON-array args', () => {
+      expect(posix('git', '["commit", "-m", "fix A & B; tidy"]')).toMatchObject({ rule: 'git-state-change' });
+      expect(posix('grep', '["-n", "&&", "src"]')).toMatchObject({ tier: 'routine', rule: 'read-only-command' });
+    });
+
+    it('still flags an unquoted operator next to a quoted argument', () => {
+      for (const [c, a] of [
+        ['git', 'commit -m "a & b" && git push'],
+        ['git', 'commit -m "x" ; echo done'],
+        ['echo', '"a | b" > out.txt'],
+        ['cat', '"my file" | sort'],
+        ['ls', '&& pwd'],
+        ['echo', 'x > f'],
+        ['a', '; b']
+      ]) {
+        expect(posix(c, a), `${c} ${a}`).toMatchObject({ tier: 'elevated', rule: 'compound-command' });
+      }
+      expect(posix('cat', 'a | sh').rule).toBe('compound-command');
+      // Glued to a word it is part of that argument, as `a|b` always was.
+      expect(posix('git', 'commit -m "a"&& git push').rule).not.toBe('compound-command');
+    });
+
+    it('fails closed on unbalanced quotes', () => {
+      expect(posix('git', 'commit -m "fix A & B')).toMatchObject({ tier: 'elevated', rule: 'compound-command' });
+      expect(posix('git', "commit -m 'x ; y")).toMatchObject({ tier: 'elevated', rule: 'compound-command' });
+    });
+
+    it('treats single quotes as plain characters on win32 (cmd.exe)', () => {
+      expect(win('git', "commit -m 'fix A & B; tidy'")).toMatchObject({ tier: 'elevated', rule: 'compound-command' });
+      expect(win('npm', "version patch -m 'a && b'").rule).toBe('compound-command');
+      // Double quotes still quote there.
+      expect(win('git', 'commit -m "fix A & B; tidy"')).toMatchObject({ rule: 'git-state-change' });
+      // One word, as before.
+      expect(win('grep', "-E 'a|b' src")).toMatchObject({ tier: 'routine', rule: 'read-only-command' });
+    });
+
+    it('keeps a critical command behind an unquoted operator critical', () => {
+      expect(posix('git', 'commit -m "a & b" && rm -rf /')).toMatchObject({ tier: 'critical', rule: 'destructive-fs' });
+      expect(posix('git', 'commit -m "x; y" ; kill 1')).toMatchObject({ tier: 'critical', rule: 'process-control' });
+      expect(posix('echo', "'a & b' && chmod 777 x")).toMatchObject({ tier: 'critical', rule: 'permission-change' });
+      expect(posix('git', '["commit", "-m", "x", "&&", "kill", "1"]')).toMatchObject({ tier: 'critical', rule: 'process-control' });
+      // Command substitution in free text stays on the whole-text rules.
+      expect(posix('git', 'commit -m "$(rm -rf /)"')).toMatchObject({ tier: 'critical', rule: 'destructive-fs' });
+      expect(posix('git', 'commit -m "`kill 1`"')).toMatchObject({ tier: 'critical', rule: 'process-control' });
+      // An unbalanced quote does not turn the rest into a message.
+      expect(posix('git', 'commit -m "x && kill 1').tier).toBe('critical');
+    });
+  });
+
   it('matches critical rules on the program, not the words, for inspection commands', () => {
     for (const line of ['which ssh', 'grep -n kill src/x.ts', 'cat sudo.md', 'ls crontab.d', 'grep -rn rm src', 'echo chmod']) {
       expect(assess(line), line).toMatchObject({ tier: 'routine', readOnly: true });

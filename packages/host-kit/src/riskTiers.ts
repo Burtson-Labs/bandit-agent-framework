@@ -58,6 +58,12 @@ export interface RiskAssessment {
 export interface RiskContext {
   workspaceRoot?: string;
   homeDir?: string;
+  /**
+   * The platform run_command executes on (default: this process's). On
+   * win32 a single-quoted shell operator still counts as an operator:
+   * cmd.exe does not treat `'` as a quote.
+   */
+  platform?: NodeJS.Platform;
 }
 
 // READ_ONLY_TOOLS lives in permissions.ts: the same set is the policy's
@@ -114,6 +120,69 @@ const SHELL_OPERATORS = new Set(['|', '||', '&&', ';', '>', '>>', '<', '2>', '2>
 
 function hasShellOperator(argv: string[]): boolean {
   return argv.some((a) => SHELL_OPERATORS.has(a));
+}
+
+/**
+ * Whether a run_command call holds a shell operator that a shell would act
+ * on: an operator word written outside quotes. run_command's executor
+ * (agent-core's shellTokenize) splits on unquoted whitespace and strips
+ * quotes, so `git commit -m "fix A & B; tidy"` hands git ONE message
+ * argument; the `&` and `;` in it are text, not a chain (until 0.4.90 the
+ * whitespace split counted them, sending such commits to the reviewer as
+ * `compound-command`). Elements of a JSON-array `args` are literal argv
+ * words, so they never count. Fails closed: with unbalanced quotes the old
+ * whitespace split decides. On win32, cmd.exe reads `'` as a plain
+ * character, so single quotes protect nothing there: `-m 'a & b'` is still
+ * compound, exactly as before (while `'a|b'`, one word, still is not).
+ */
+function hasUnquotedShellOperator(params: Record<string, string>, ctx: RiskContext): boolean {
+  const rawCmd = (params.cmd ?? '').trim();
+  const rawArgs = (params.args ?? '').trim();
+  let text = `${rawCmd}${rawArgs ? ' ' + rawArgs : ''}`;
+  if (rawArgs.startsWith('[') && rawArgs.endsWith(']')) {
+    try {
+      const parsed: unknown = JSON.parse(rawArgs);
+      if (Array.isArray(parsed) && parsed.every((a) => typeof a === 'string')) text = rawCmd;
+    } catch {
+      /* not JSON: a plain argument string */
+    }
+  }
+  if (!quotesBalanced(text)) return hasShellOperator(text.split(/\s+/).filter(Boolean));
+  const win32 = (ctx.platform ?? process.platform) === 'win32';
+  let word = '';
+  // True while every character of the current word was written unquoted.
+  let bare = true;
+  const endWord = (): boolean => {
+    const hit = bare && SHELL_OPERATORS.has(word);
+    word = '';
+    bare = true;
+    return hit;
+  };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (/\s/.test(c)) {
+      if (endWord()) return true;
+    } else if (c === "'" && win32) {
+      // cmd.exe: an ordinary character, so `'fix & tidy'` is three words.
+      word += c;
+    } else if (c === "'") {
+      const end = text.indexOf("'", i + 1);
+      word += text.slice(i + 1, end);
+      bare = false;
+      i = end;
+    } else if (c === '"') {
+      i++;
+      while (i < text.length && text[i] !== '"') {
+        if (text[i] === '\\') i++;
+        word += text[i++] ?? '';
+      }
+      bare = false;
+    } else if (c === '\\') {
+      word += text[++i] ?? '';
+      bare = false;
+    } else word += c;
+  }
+  return endWord();
 }
 
 /**
@@ -1262,8 +1331,9 @@ export function classifyRisk(
       if (!full) return { tier: 'elevated', rule: 'empty-command', why: 'Runs a shell command.' };
 
       // Critical command rules already ran (analyzeCritical). Next: a line
-      // that only a shell could run.
-      if (hasShellOperator(argv)) {
+      // that only a shell could run. An operator inside a quoted argument
+      // is text (`git commit -m "a & b"`), not a chain.
+      if (hasUnquotedShellOperator(params, ctx)) {
         return { tier: 'elevated', rule: 'compound-command', why: 'Contains shell operators (|, &&, ;, >): run_command runs one program with no shell, so this cannot run as written.' };
       }
       if (isGhRead(argv)) {
