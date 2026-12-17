@@ -2531,21 +2531,26 @@ export class ToolUseLoop {
       // model has spent APPLY_EDIT_ONLY_LIMIT (4) consecutive iterations
       // doing nothing but apply_edit calls. Unlike the todo-churn nudge
       // we DO NOT drop the current iteration's calls — those edits are
-      // real work, just slow work. We only inject the nudge as an
-      // additional user message so the NEXT iteration considers
+      // real work, just slow work. The nudge is appended to this
+      // iteration's tool results so the NEXT iteration considers
       // batching. Real on a 17-error
       // linter-fix turn that hit the iteration cap with 5 errors still
       // outstanding.
+      let applyEditBatchNote: string | null = null;
       if (applyEditOnly && consecutiveApplyEditOnlyIterations >= APPLY_EDIT_ONLY_LIMIT && !applyEditBatchNudged) {
         applyEditBatchNudged = true;
         emit('tool_loop:apply_edit_batch_nudge', {
           iteration: iterations,
           consecutive: consecutiveApplyEditOnlyIterations
         });
-        messages.push({
-          role: 'user',
-          content:
-            AUTOMATED_NUDGE_PREFIX + `You have spent ${consecutiveApplyEditOnlyIterations} consecutive iterations on apply_edit alone. ` +
+        // The nudge rides on this iteration's tool results. It used to go
+        // out as its own user message followed by `continue`, which skipped
+        // this iteration's edits: the model asked for a fourth edit, it never
+        // ran, and no result said so (Stealth behaviour bench
+        // bh-resume-after-kill 2026-12-08 and 2026-12-17: the CHANGELOG edit
+        // vanished and the answer claimed it). Edits are real work.
+        applyEditBatchNote =
+          AUTOMATED_NUDGE_PREFIX + `You have spent ${consecutiveApplyEditOnlyIterations} consecutive iterations on apply_edit alone. ` +
             'If these are mechanical fixes of the same shape (one type annotation, one rename, one import path, one missing semicolon per call), STOP doing them one at a time — you will exhaust the iteration budget before the file is clean.\n' +
             '\n' +
             'Better tactics, in order of preference:\n' +
@@ -2554,10 +2559,7 @@ export class ToolUseLoop {
             '3. **A single broader-context `apply_edit`** — pick a `find` string that spans several adjacent edits and supply the corrected block as `replace`. Three small fixes in the same 10-line region collapse to one call.\n' +
             '4. **For 5+ fixes in one file**: re-read the file once, then `write_file` the corrected version. Faster than incrementally patching.\n' +
             '\n' +
-            'Pick a tactic and reach for it next iteration. Do not just emit another single-line apply_edit.'
-        });
-        iterations++;
-        continue;
+            'Pick a tactic and reach for it next iteration. Do not just emit another single-line apply_edit.';
       }
 
       // Intra-iteration normalization: byte-identical dedup, foreground-
@@ -2666,6 +2668,9 @@ export class ToolUseLoop {
 
       // Inject tool results as the next user message.
       let resultsMessage = buildToolResultsMessage(toolResults);
+      if (applyEditBatchNote) {
+        resultsMessage += `\n\n${applyEditBatchNote}`;
+      }
       if (droppedToolCalls > 0) {
         // Synthetic system-style note appended to the tool-result payload. The
         // calls cut by the per-reply cap are not duplicates (those were removed
