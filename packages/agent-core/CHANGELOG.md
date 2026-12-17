@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.127
+
+- A turn the repeated-action / no-progress blocker stops ("tool actions kept repeating") always ends on a summary of its state: what was done, what was being attempted when it repeated, and what is left. The closing no-tools step now asks for those three parts and names the repeating call. When that reply is unusable (the call fails, is empty, is only another tool call, or repeats an earlier reply) the summary is built from the turn's tool log instead (`loop/stopSummary.ts`: request, calls that succeeded, failed or were refused, the repeating call, open plan items), ahead of the harness note. Before, such a turn ended on the note alone. `ToolUseResult.stopReason` is `'no_progress'` for these turns; `tool_loop:no_progress_stop` carries `summarySource` (`model` | `tool_log`) and `repeatedCalls`.
+- The closing step is reported to hosts as its own model call (`tool_loop:llm_start` / `llm_response` with `finalReport: true`) and its chunks are not streamed: hosts render `finalResponse`, so a host that printed streamed text (the CLI) no longer drops the summary or the note that follows it, or shows a reply that was then replaced.
+
 ## 1.6.126
 
 - A `<tool_call>` whose JSON holds raw newlines in a string that is not the last parameter (a multi-line `git commit -m "…"` in `args`, followed by `cwd`) is parsed: raw control characters inside string literals are escaped and the envelope parsed again. A long last value (`content`, `replace`, …) is still read verbatim by the raw-string recovery. `hasToolCalls` is now defined by `parseToolCalls`, so a block the finders pair but nothing can read no longer counts as a call: the parse-retry nudge fires instead of the call silently vanishing (CLI session 2026-12-12: the commit never ran, the model reported it and pushed an empty branch; HF-016).

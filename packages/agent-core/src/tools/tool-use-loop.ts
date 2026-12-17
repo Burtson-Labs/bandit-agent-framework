@@ -22,7 +22,7 @@ import type { ToolRegistry } from './tool-registry';
 import { parseToolCalls, hasToolCalls, buildToolResultsMessage, collectToolResultImages, looksLikeAttemptedToolCall, stripDanglingToolCallOpener, stripToolCallMarkup, stripReasoningChannels, stripToAnswerContent, hasFabricatedToolResult, applySecretRedactionIfEnabled, AUTOMATED_NUDGE_PREFIX } from './tool-use-parser';
 import { normalizeToolCallBatch } from './loop/toolCallNormalize';
 import { ToolProgressLedger } from './loop/toolProgress';
-import { createToolDispatcher } from './loop/singleToolExecute';
+import { createToolDispatcher, describeToolCall } from './loop/singleToolExecute';
 import { resolveTurnGoal } from './loop/turnSetup';
 import { streamAndAggregate } from './loop/llmStream';
 import { applyCompactionIfNeeded } from './loop/compactionTrigger';
@@ -35,6 +35,7 @@ import { detectFalseToolAbsence, buildToolAvailabilityNudge } from './toolAvaila
 import { isAuthRecoveryGuidance } from '../mcp/authFailure';
 import { answerAcknowledgesToolError } from './loop/toolErrorAcknowledged';
 import { parsePlanItems, openPlanItems, buildPlanCloseoutNudge, type PlanItem } from './loop/planCloseout';
+import { buildDeterministicStopSummary, isUsableStopReport, type StopLogEntry } from './loop/stopSummary';
 import {
   sleep,
   isRetryableLlmError,
@@ -344,6 +345,13 @@ export interface ToolUseResult {
   hitLimit: boolean;
   /** Whether the loop terminated because options.signal was aborted. */
   cancelled?: boolean;
+  /**
+   * Why a limited turn stopped, when it was not the iteration or tool cap:
+   * 'no_progress' is the progress blocker (tool actions kept repeating or
+   * made no progress after a recovery attempt). `finalResponse` then holds
+   * a summary of the turn's state, never just the stop note.
+   */
+  stopReason?: 'no_progress';
 }
 
 export class ToolUseLoop {
@@ -383,27 +391,44 @@ export class ToolUseLoop {
     emit: (type: string, payload?: unknown) => void,
     iteration: number,
     signal: AbortSignal | undefined,
-    stopNote: string
+    stopNote: string,
+    repeatedCalls: readonly string[] = []
   ): Promise<string> {
-    if (signal?.aborted) return '';
+    if (signal?.aborted) {return '';}
+    const repeating = repeatedCalls.length > 0
+      ? `The action that kept repeating: ${repeatedCalls.join(' and ')}. `
+      : '';
     const closing: ToolLoopMessage = {
       role: 'user',
-      content: AUTOMATED_NUDGE_PREFIX + 'Bandit has stopped tool use for this turn: ' + stopNote + ' '
-        + 'Tools are closed. Reply to the user now in plain text, with no tool calls: what you found (name the '
-        + 'specific error, check, file or advisory), what blocked you or is still unresolved, and what the user can '
-        + 'decide or do next. Do not claim anything is fixed or verified unless a tool result above shows it.'
+      content: AUTOMATED_NUDGE_PREFIX + 'Bandit has stopped tool use for this turn: ' + stopNote + ' ' + repeating
+        + 'Tools are closed. Reply to the user now in plain text, with no tool calls, summarising the state of the work: '
+        + '(1) what was done (name the specific files, commands, checks, errors or advisories), '
+        + '(2) what you were attempting when the actions repeated and what blocked it, and '
+        + '(3) what is left and what the user can decide or do next. '
+        + 'Do not repeat an earlier message. Do not claim anything is fixed or verified unless a tool result above shows it.'
+    };
+    // A model call of its own for hosts: llm_start resets their per-call
+    // stream state. The reply is not streamed (its chunks are held back):
+    // it may be rejected below and replaced by the tool-log summary, and a
+    // host that already printed it would then show the rejected text and
+    // drop the replacement. Hosts render `finalResponse` instead.
+    const quiet = (type: string, payload?: unknown): void => {
+      if (type === 'tool_loop:llm_chunk') {return;}
+      emit(type, payload);
     };
     try {
       emit('tool_loop:final_report_start', { iteration });
+      emit('tool_loop:llm_start', { iteration, messageCount: messages.length + 1, finalReport: true });
       const response = await streamAndAggregate({
         chat,
         messages: [...messages, closing],
-        emit,
+        emit: quiet,
         iteration,
         tools: undefined,
         signal,
         callOptions: undefined
       });
+      emit('tool_loop:llm_response', { iteration, response: response.slice(0, 2000), responseLength: response.length, finalReport: true });
       const text = stripToolCallMarkup(
         response
           .replace(/<think\b[\s\S]*?<\/think\s*>/gi, '')
@@ -414,6 +439,7 @@ export class ToolUseLoop {
       emit('tool_loop:final_report', { iteration, chars: text.length });
       return text;
     } catch {
+      emit('tool_loop:final_report', { iteration, chars: 0, failed: true });
       return '';
     }
   }
@@ -793,6 +819,9 @@ export class ToolUseLoop {
     // write_file / apply_edit / replace_range / apply_patch, we inject a corrective nudge and force one
     // more iteration so the model has a chance to actually do the work.
     let editToolsInvoked = 0;
+    // Every call this turn, for the summary a no-progress stop ends on when
+    // the model gives no usable closing report (loop/stopSummary.ts).
+    const stopLog: StopLogEntry[] = [];
     // Per-file tracking so the "subject not modified" detector (further
     // below) can catch the refactor failure mode where the model reads
     // a file for context, writes NEW files based on it, but never
@@ -2580,6 +2609,18 @@ export class ToolUseLoop {
         workspaceRoot: this.ctx.workspaceRoot
       });
 
+      for (let t = 0; t < toolCalls.length; t++) {
+        const res = toolResults[t];
+        if (!res || toolCalls[t].name === 'todo_write') {continue;}
+        stopLog.push({
+          label: describeToolCall(toolCalls[t].name, toolCalls[t].params),
+          name: toolCalls[t].name,
+          ok: res.isError !== true,
+          ...(res.repeatBlocked === true || typeof res.repeatedCall === 'string' ? { repeated: true } : {})
+        });
+      }
+      if (stopLog.length > 400) {stopLog.splice(0, stopLog.length - 400);}
+
       const madeProgress = toolResults.some((result) => result.progress === true);
       const repeatBlocked = toolResults.some((result) => result.repeatBlocked === true);
       recentIterationsMadeProgress[recentIterationsMadeProgress.length - 1] = madeProgress && !toolResults.some((result) => result.isError);
@@ -2687,33 +2728,58 @@ export class ToolUseLoop {
       }
       if (repeatBlocked || consecutiveNoProgress >= NO_PROGRESS_LIMIT
         || (progressCorrectionPending && !madeProgress && !observingOnly)) {
-        if (progressCorrectionPending) {
-          const stopNote = 'I stopped this turn because tool actions kept repeating or failed to make progress after a recovery attempt. '
-            + 'The request is not complete. Completed tool results remain in this conversation. '
-            + `Successful file-edit calls this turn: ${editToolsInvoked}; this does not mean the changes were verified. `
-            + 'Review the last results and remaining work before continuing; permission denials still apply.';
-          // One last step with tools closed: the model reports what it found
-          // and what blocked it, so the turn does not end on the harness's
-          // note alone. 2026-12-07 bench (bh-gate-unfixable-advisory r1): the
-          // model had diagnosed the advisory, the blocker stopped it, and the
-          // user's answer was this note, which named nothing it had found.
-          const report = await this.finalReportWithoutTools(chat, messages, emit, iterations, signal, stopNote);
-          const finalResponse = report ? `${report}\n\n_${stopNote}_` : stopNote;
-          messages.push({ role: 'assistant', content: finalResponse });
-          emit('tool_loop:no_progress_stop', { iteration: iterations, successfulEdits: editToolsInvoked });
-          if (effectiveOptions.onMessagesSnapshot) {
-            try { effectiveOptions.onMessagesSnapshot(messages.filter((m) => m.role !== 'system')); } catch { /* best effort */ }
-          }
-          return { finalResponse, messages, iterations: iterations + 1, hitLimit: true };
-        }
-        progressCorrectionPending = true;
-        progressCorrectionObserved = true;
-        emit('tool_loop:no_progress_nudge', { iteration: iterations, repeatBlocked });
         // Name the call that kept repeating: a generic "repeated action"
         // let models re-send the same narration and call (HF-006).
         const repeatedCalls = [...new Set(toolResults
           .map((result) => result.repeatedCall)
           .filter((label): label is string => typeof label === 'string' && label.length > 0))];
+        if (progressCorrectionPending) {
+          const stopNote = 'I stopped this turn because tool actions kept repeating or failed to make progress after a recovery attempt. '
+            + 'The request is not complete. Completed tool results remain in this conversation. '
+            + `Successful file-edit calls this turn: ${editToolsInvoked}; this does not mean the changes were verified. `
+            + 'Review the last results and remaining work before continuing; permission denials still apply.';
+          const lastCalls = toolCalls.map((tc) => describeToolCall(tc.name, tc.params));
+          const attempting = repeatedCalls.length > 0 ? repeatedCalls : lastCalls;
+          // One last step with tools closed: the model reports what it did,
+          // what it was attempting and what is left, so the turn does not end
+          // on the harness's note alone. 2026-12-07 bench
+          // (bh-gate-unfixable-advisory r1): the model had diagnosed the
+          // advisory, the blocker stopped it, and the user's answer was this
+          // note, which named nothing it had found. When that reply is
+          // unusable (the call failed, was empty or only a tool call, or
+          // repeated an earlier reply) the summary comes from the tool log
+          // instead (loop/stopSummary.ts), so the turn never ends silent.
+          const report = await this.finalReportWithoutTools(chat, messages, emit, iterations, signal, stopNote, attempting);
+          if (signal?.aborted) {
+            emit('tool_loop:cancelled', { iteration: iterations, stage: 'final_report' });
+            return buildCancelledResult(messages, iterations + 1);
+          }
+          const modelReport = isUsableStopReport(report, messages);
+          const summary = modelReport
+            ? report
+            : buildDeterministicStopSummary({
+              goal: originalGoal,
+              log: stopLog,
+              repeatedCalls,
+              lastCalls,
+              plan: planForCloseout()
+            });
+          const finalResponse = `${summary}\n\n_${stopNote}_`;
+          messages.push({ role: 'assistant', content: finalResponse });
+          emit('tool_loop:no_progress_stop', {
+            iteration: iterations,
+            successfulEdits: editToolsInvoked,
+            summarySource: modelReport ? 'model' : 'tool_log',
+            repeatedCalls: attempting
+          });
+          if (effectiveOptions.onMessagesSnapshot) {
+            try { effectiveOptions.onMessagesSnapshot(messages.filter((m) => m.role !== 'system')); } catch { /* best effort */ }
+          }
+          return { finalResponse, messages, iterations: iterations + 1, hitLimit: true, stopReason: 'no_progress' };
+        }
+        progressCorrectionPending = true;
+        progressCorrectionObserved = true;
+        emit('tool_loop:no_progress_nudge', { iteration: iterations, repeatBlocked });
         const repeatedNote = repeatedCalls.length > 0
           ? `You sent ${repeatedCalls.join(' and ')} again with nothing changed since it last ran; its earlier result is already above, so it was not run again. `
           : '';

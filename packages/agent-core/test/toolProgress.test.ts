@@ -385,11 +385,13 @@ describe('closing report after the blocker stops a turn (2026-12-07, bh-gate-unf
     expect(recorder.calls.at(-1)?.tools).toBeUndefined();
   });
 
-  it('falls back to the stop note when the closing reply is only a tool call', async () => {
+  it('falls back to a tool-log summary (not the bare stop note) when the closing reply is only a tool call', async () => {
     const registry = new ToolRegistry();
     registry.register(tool('write_file', async () => ({ output: 'same' })));
     const { chat } = buildMockChat(() => markup('write_file', { path: 'report', content: 'A' }));
     const result = await new ToolUseLoop(registry, testCtx, { maxIterations: 20 }).run('Update the report.', chat);
-    expect(result.finalResponse.startsWith('I stopped this turn because')).toBe(true);
+    expect(result.finalResponse.startsWith('Summary of this turn')).toBe(true);
+    expect(result.finalResponse).toContain('I stopped this turn because');
+    expect(result.stopReason).toBe('no_progress');
   });
 });
