@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.128
+
+- A rewritten shell-shaped `run_command` keeps `args` as a plain argument string (each argument quoted only when it needs it, read back unchanged by `shellTokenize`) instead of a JSON array, so the permission card and the audit log show `git log --oneline` rather than `git ["log","--oneline"]`. `quoteArg` is exported from `loop/shellShapeRewrite`.
+
 ## 1.6.127
 
 - A turn the repeated-action / no-progress blocker stops ("tool actions kept repeating") always ends on a summary of its state: what was done, what was being attempted when it repeated, and what is left. The closing no-tools step now asks for those three parts and names the repeating call. When that reply is unusable (the call fails, is empty, is only another tool call, or repeats an earlier reply) the summary is built from the turn's tool log instead (`loop/stopSummary.ts`: request, calls that succeeded, failed or were refused, the repeating call, open plan items), ahead of the harness note. Before, such a turn ended on the note alone. `ToolUseResult.stopReason` is `'no_progress'` for these turns; `tool_loop:no_progress_stop` carries `summarySource` (`model` | `tool_log`) and `repeatedCalls`.

@@ -7,12 +7,13 @@ import { describe, expect, it } from 'vitest';
 
 import { rewriteShellShapedRunCommand } from '../src/tools/loop/shellShapeRewrite';
 import { normalizeToolCallBatch } from '../src/tools/loop/toolCallNormalize';
-import { shellOperatorRefusal } from '../src/tools/core-tools';
+import { shellOperatorRefusal, shellTokenize } from '../src/tools/core-tools';
+import { quoteArg } from '../src/tools/loop/shellShapeRewrite';
 
 const rw = (cmd: string, args = '', extra: Record<string, string> = {}) =>
   rewriteShellShapedRunCommand({ cmd, args, ...extra });
 
-const argv = (p: Record<string, string>): string[] => JSON.parse(p.args) as string[];
+const argv = (p: Record<string, string>): string[] => shellTokenize(p.args);
 
 describe('rewriteShellShapedRunCommand — rewritten', () => {
   it('| head -20 and 2>/dev/null (git branch -r 2>/dev/null | head -20)', () => {
@@ -52,6 +53,18 @@ describe('rewriteShellShapedRunCommand — rewritten', () => {
 
   it('JSON-array args are left alone (every element is quoted, so "|" may be literal)', () => {
     expect(rw('git', '["log", "--oneline", "|", "head", "-5"]')).toBeNull();
+  });
+});
+
+describe('quoteArg round-trips through shellTokenize', () => {
+  it.each([['plain'], ['two words'], ["it's"], ['a"b'], ['(error|Error)'], ['$HOME'], ['back\\slash'], [''], ['*.py'], ['~/x']])('%s', (a) => {
+    expect(shellTokenize(quoteArg(a))).toEqual([a]);
+  });
+
+  it('the rewritten args read like the command', () => {
+    const r = rw('git', 'log --format="%h %s" | head -3');
+    expect(r?.params.args).toBe("log '--format=%h %s'");
+    expect(argv(r!.params)).toEqual(['log', '--format=%h %s']);
   });
 });
 
@@ -95,7 +108,7 @@ describe('normalizeToolCallBatch applies the rewrite before anything runs', () =
       emit: (t, p) => events.push([t, p]),
     });
     expect(res.accepted[0].params).toMatchObject({ cmd: 'git', head: '5' });
-    expect(JSON.parse(res.accepted[0].params.args)).toEqual(['ls-files', 'src/']);
+    expect(res.accepted[0].params.args).toBe('ls-files src/');
     expect(res.accepted[1].params).toEqual({ path: 'a | b' });
     expect(events.find(([t]) => t === 'tool_loop:shell_shape_rewritten')).toBeTruthy();
   });

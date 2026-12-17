@@ -83,6 +83,12 @@ function splitOn(tokens: string[], op: string): string[][] {
   return out;
 }
 
+/** Quote one argument so shellTokenize reads it back unchanged. */
+export function quoteArg(arg: string): string {
+  if (/^[A-Za-z0-9_\-.,/:=@%+~^*]+$/.test(arg)) {return arg;}
+  return `'${arg.replace(/'/g, `'\\''`)}'`;
+}
+
 /**
  * The rewritten run_command params, or null when the call has no shell shape
  * this can express exactly.
@@ -154,7 +160,10 @@ export function rewriteShellShapedRunCommand(params: Record<string, string>): Sh
   if (program.some((t) => leftover.has(t.trim()))) {return null;}
   if (changes.length === 0) {return null;}
   out.cmd = program[0];
-  out.args = JSON.stringify(program.slice(1));
+  // A plain argument string (not a JSON array) so the permission card and the
+  // audit log read like the command the model meant; shellTokenize reads it
+  // back to exactly these tokens.
+  out.args = program.slice(1).map(quoteArg).join(' ');
   return { params: out, changes };
 }
 
