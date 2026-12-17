@@ -43,6 +43,8 @@ import {
   denyCandidates,
   foldPathKey,
   normalizePathPattern,
+  pathGlobOverlaps,
+  type CommandPathOp,
   type PathCanonOptions
 } from '@burtson-labs/agent-core';
 
@@ -337,11 +339,15 @@ export function evaluatePermission(
   // files it writes meet the workspace's file deny rules
   // (`write_file:security/**` vs `echo x > security/../security/x`).
   // Protective only: these never allow anything.
+  // Every path operand counts (rm, mv/cp/ln/rsync sources AND destinations,
+  // find -delete), by every spelling, as a pattern when it is one (`sec*`,
+  // `$X`), and with everything below it when the command is recursive.
   if (COMMAND_TOOLS.has(toolName) && primaryFull) {
     const writes = commandWrites(primaryFull, pathCtx ?? {});
     if (writes.variants.some((v) => matchesAny(toolName, primary, policy.deny, v))) return 'deny';
-    if (writesDeniedFile(writes.targets, policy.deny, pathCtx)) return 'deny';
+    if (commandTouchesPathRule(writes.ops, policy.deny, pathCtx)) return 'deny';
     if (writes.variants.some((v) => matchesAny(toolName, primary, policy.ask, v))) return 'ask';
+    if (commandTouchesPathRule(writes.ops, policy.ask, pathCtx)) return 'ask';
   }
   if (matchesAny(toolName, primary, policy.allow, primaryFull)) return 'allow';
   if (matchesAny(toolName, primary, policy.ask, primaryFull)) return 'ask';
@@ -374,7 +380,7 @@ export function permissionRuleMatches(
   if (matchesAny(toolName, primary, patterns, primaryFull)) return true;
   if (as === 'deny' && COMMAND_TOOLS.has(toolName) && primaryFull) {
     const writes = commandWrites(primaryFull, pathCtx ?? {});
-    return writes.variants.some((v) => matchesAny(toolName, primary, patterns, v));
+    return writes.variants.some((v) => matchesAny(toolName, primary, patterns, v)) || commandTouchesPathRule(writes.ops, patterns, pathCtx);
   }
   return false;
 }
@@ -383,14 +389,86 @@ export function permissionRuleMatches(
 const COMMAND_TOOLS: ReadonlySet<string> = new Set(['run_command', 'watch_command', 'run_background_command']);
 /** File-writing tools whose deny rules also cover a command writing the same file. */
 const FILE_WRITE_TOOLS = ['write_file', 'apply_edit', 'replace_range', 'apply_patch', 'delete_file'];
+/** Tools whose rules cover a command reading (copying) the same file. */
+const READ_RULE_TOOLS = ['read_file'];
 
-function writesDeniedFile(targets: string[], deny: string[], pathCtx?: PermissionPathContext): boolean {
-  for (const target of targets) {
-    const c = canonicalizePath(target, pathCtx ?? {});
+/**
+ * Does any path operation of a command meet a file rule in `patterns`?
+ * Writes and deletes meet the file-writing tools' rules, reads (cp / rsync
+ * sources) meet `read_file` rules. A literal path is matched by every
+ * spelling; a pattern operand (`security/*`, `sec*\/x`, `$X`) or a recursive
+ * one (`rm -r dir`, `mv dir`, `rsync --delete src/ dir`) by overlap: it is
+ * denied when it COULD name a path the rule covers, never allowed by default.
+ */
+export function commandTouchesPathRule(ops: readonly CommandPathOp[], patterns: string[], pathCtx?: PermissionPathContext): boolean {
+  for (const op of ops) {
+    const tools = op.role === 'read' ? READ_RULE_TOOLS : FILE_WRITE_TOOLS;
+    const c = canonicalizePath(op.path, pathCtx ?? {});
     const candidates = denyCandidates(c);
-    if (FILE_WRITE_TOOLS.some((tool) => matchesPathRule(tool, candidates, deny, c.caseInsensitive, true, pathCtx, true))) return true;
+    if (!op.glob && tools.some((tool) => matchesPathRule(tool, candidates, patterns, c.caseInsensitive, true, pathCtx, true))) return true;
+    if (!op.glob && !op.recursive) continue;
+    const forms = new Set<string>(candidates);
+    if (op.recursive) {
+      // The folder and everything in it; the workspace root (or a folder
+      // holding it) reaches every relative rule.
+      if (c.relative === '' || c.real?.relative === '' || holdsRoot(c, pathCtx)) forms.add('**');
+      for (const f of [...forms]) if (f !== '**') forms.add(`${f.replace(/\/+$/, '')}/**`);
+    }
+    for (const tool of tools) {
+      for (const ruleForm of pathRuleForms(tool, patterns, c.caseInsensitive, true, pathCtx)) {
+        // A rule that matches anywhere (`**/.env`) overlaps every folder. For a
+        // folder being deleted, look at what is in it instead (bounded; over
+        // the bound, the overlap answer stands).
+        if (!op.glob && op.role === 'delete' && /^[*?[{]/.test(ruleForm)) {
+          const found = treeMatches(c, ruleForm, pathCtx);
+          if (found !== null) {
+            if (found) return true;
+            continue;
+          }
+        }
+        for (const f of forms) if (pathGlobOverlaps(f, ruleForm, c.caseInsensitive)) return true;
+      }
+    }
   }
   return false;
+}
+
+const TREE_WALK_LIMIT = 5000;
+
+/**
+ * Does anything inside the folder `c` meet `ruleForm`? Symlinks are not
+ * followed (rm -r removes the link). Null when the host cannot list folders
+ * or the tree is larger than TREE_WALK_LIMIT entries.
+ */
+function treeMatches(c: ReturnType<typeof canonicalizePath>, ruleForm: string, pathCtx?: PermissionPathContext): boolean | null {
+  const fs = pathCtx?.fs;
+  const start = c.real?.absolute ?? c.absolute;
+  if (!fs?.readdir || !start) return null;
+  if (fs.lstat(start) !== 'dir') return false;
+  const re = globToRegex(ruleForm);
+  const queue = [start];
+  let seen = 0;
+  while (queue.length) {
+    const dir = queue.shift() as string;
+    const names = fs.readdir(dir);
+    if (names === null) return null;
+    for (const name of names) {
+      if (++seen > TREE_WALK_LIMIT) return null;
+      const abs = `${dir.replace(/\/+$/, '')}/${name}`;
+      if (denyCandidates(canonicalizePath(abs, pathCtx ?? {})).some((x) => re.test(x))) return true;
+      if (fs.lstat(abs) === 'dir') queue.push(abs);
+    }
+  }
+  return false;
+}
+
+/** The path (lexical or real) is the workspace root or a folder above it. */
+function holdsRoot(c: ReturnType<typeof canonicalizePath>, pathCtx?: PermissionPathContext): boolean {
+  if (!pathCtx?.workspaceRoot) return false;
+  const root = canonicalizePath(pathCtx.workspaceRoot, { ...pathCtx, workspaceRoot: undefined });
+  const roots = [root.absolute, root.real?.absolute].filter((x): x is string => !!x).map((r) => foldPathKey(r, c.caseInsensitive));
+  const paths = [c.absolute, c.real?.absolute].filter((x): x is string => !!x).map((p) => foldPathKey(p, c.caseInsensitive));
+  return paths.some((p) => roots.some((r) => r === p || r.startsWith(p === '/' ? '/' : `${p}/`)));
 }
 
 function pathTargetsOf(toolName: string, primary: string, pathCtx?: PermissionPathContext): string[] | null {
@@ -433,14 +511,28 @@ function matchesPathRule(
   pathCtx?: PermissionPathContext,
   pathRulesOnly = false
 ): boolean {
+  if (!pathRulesOnly && patterns.some((raw) => raw.trim() === toolName)) return true;
+  for (const form of pathRuleForms(toolName, patterns, caseInsensitive, protective, pathCtx)) {
+    const re = globToRegex(form);
+    if (candidates.some((c) => re.test(c))) return true;
+  }
+  return false;
+}
+
+/** The normalised path forms of `toolName:<path>` rules in `patterns`. */
+function pathRuleForms(
+  toolName: string,
+  patterns: string[],
+  caseInsensitive: boolean,
+  protective: boolean,
+  pathCtx?: PermissionPathContext
+): string[] {
+  const out: string[] = [];
   for (const raw of patterns) {
     const pattern = raw.trim();
     if (!pattern) continue;
     const colon = pattern.indexOf(':');
-    if (colon === -1) {
-      if (pattern === toolName && !pathRulesOnly) return true;
-      continue;
-    }
+    if (colon === -1) continue;
     if (pattern.slice(0, colon) !== toolName) continue;
     const arg = normalizePathPattern(pattern.slice(colon + 1), caseInsensitive);
     const forms = [arg];
@@ -455,12 +547,9 @@ function matchesPathRule(
         if (base) forms.push(base[1]);
       }
     }
-    for (const form of forms) {
-      const re = globToRegex(form);
-      if (candidates.some((c) => re.test(c))) return true;
-    }
+    out.push(...forms);
   }
-  return false;
+  return out;
 }
 
 /**

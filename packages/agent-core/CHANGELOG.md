@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.129
+
+- `commandWrites(...).ops` (security/commandPaths.ts): every path operand of a file command with its role (read, write, delete), whether it reaches everything below it, and whether it is still a pattern. rm/unlink/rmdir/shred, mv (sources are deletes), cp/install (sources are reads; `-l`/`-s` sources are writes), ln (the link target is a write: a hard link is write access under another name), rsync (`--delete`, `src/`, `--remove-source-files`), find `-delete`/`-exec`, chmod/chown `-R`, git pathspecs. Destinations count as themselves and as `dest/<source name>` when they are folders (`cp -r evil/security .`); `-tDIR`, `-t DIR`, `--target-directory=DIR`, `-T` and `--` are parsed. Subshells, `{ }`, `if/then`, `!`, `timeout`, `xargs`, `$(...)`/backtick commands, `cd`/`env -C`/`git -C`, known variable assignments, `$HOME`/`$PWD` and brace lists are followed; unknown expansions become `**`.
+- `pathGlobOverlaps(pathPattern, rulePattern)`, `expandPathGlob`, `braceExpand` (security/pathGlob.ts): a glob operand (`sec*/x`, `[s]ecurity/x`, `$X/x`) is denied when it could name a path a rule covers, and is also expanded on disk through `PathFsOps.readdir` (new, optional) so symlinked folders resolve. 2026-12-17, HF-014 follow-up.
+
 ## 1.6.128
 
 - A rewritten shell-shaped `run_command` keeps `args` as a plain argument string (each argument quoted only when it needs it, read back unchanged by `shellTokenize`) instead of a JSON array, so the permission card and the audit log show `git log --oneline` rather than `git ["log","--oneline"]`. `quoteArg` is exported from `loop/shellShapeRewrite`.

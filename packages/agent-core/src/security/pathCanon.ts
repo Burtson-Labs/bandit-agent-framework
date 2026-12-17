@@ -37,6 +37,9 @@ export interface PathFsOps {
   lstat(absPath: string): 'file' | 'dir' | 'symlink' | 'other' | null;
   /** The target text of the symlink at `absPath`, or null. */
   readlink(absPath: string): string | null;
+  /** Entry names in the directory at `absPath` (following links), or null. Optional: used to
+   *  expand glob operands of file commands (security/pathGlob.ts). */
+  readdir?(absPath: string): string[] | null;
 }
 
 export interface PathCanonOptions {

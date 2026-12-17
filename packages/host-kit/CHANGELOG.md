@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.92
+
+- Workspace path rules hold against destructive and relocating commands by every operand and spelling: `evaluatePermission` / `permissionRuleMatches` / new `commandTouchesPathRule` check each operand from agent-core `commandWrites(...).ops` (sources and destinations of mv/cp/ln/rsync/install, rm/rmdir/unlink, find -delete) on its canonical path; a pattern operand or a recursive one (`rm -rf .`, `rsync --delete src/ .`) is denied when it could reach a denied path; copy sources meet `read_file` rules; file ask rules ask. A rule that matches anywhere (`**/.env`) against a folder being deleted looks inside the folder (bounded). `nodePathFs.readdir` added.
+- securityGuard always-on tier: a command that writes, moves away, links over or deletes `.bandit/settings.json`, `.bandit/settings.local.json`, `.vscode/settings.json` or `.vscode/tasks.json` (literally, through a pattern, or a folder inside the workspace holding them) is refused like a write_file to them. Opt-in tier: command write/delete operands meet the system/credential paths and `protectPaths`.
+
 ## 0.4.91
 
 - `isGlobalLessonsRoot(cwd)`: true when `cwd` is the home directory, whose `.bandit/lessons.md` is the global lessons file every workspace loads. The global file is written with its own header instead of "durable facts about THIS repo". Hosts use it to keep auto-distilled repo lessons out of the global file (HF-018).

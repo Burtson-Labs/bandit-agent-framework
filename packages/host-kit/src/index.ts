@@ -309,6 +309,7 @@ export {
 export {
   evaluatePermission,
   permissionRuleMatches,
+  commandTouchesPathRule,
   PATH_PERMISSION_TOOLS,
   type PermissionPathContext,
   emptyPolicy,

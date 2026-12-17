@@ -8,7 +8,7 @@ import * as os from 'os';
 import { defaultCaseInsensitive, toolPathTargets, type PathCanonOptions, type PathFsOps } from '@burtson-labs/agent-core';
 import { PATH_PERMISSION_TOOLS, type PermissionPathContext } from './permissions';
 
-/** lstat/readlink on the real disk. Never throws. */
+/** lstat/readlink/readdir on the real disk. Never throws. */
 export const nodePathFs: PathFsOps = {
   lstat(p) {
     try {
@@ -24,6 +24,13 @@ export const nodePathFs: PathFsOps = {
   readlink(p) {
     try {
       return fs.readlinkSync(p);
+    } catch {
+      return null;
+    }
+  },
+  readdir(p) {
+    try {
+      return fs.readdirSync(p);
     } catch {
       return null;
     }

@@ -20,7 +20,17 @@
  */
 import * as os from 'os';
 import { patchTargets } from './patchTargets';
-import { canonicalizePath, defaultCaseInsensitive, foldPathKey, type CanonicalPath, type PathFsOps } from '@burtson-labs/agent-core';
+import {
+  canonicalizePath,
+  commandWrites,
+  defaultCaseInsensitive,
+  foldPathKey,
+  pathGlobOverlaps,
+  type CanonicalPath,
+  type CommandPathOp,
+  type PathCanonOptions,
+  type PathFsOps
+} from '@burtson-labs/agent-core';
 import { nodePathFs } from './pathFs';
 
 export interface SecurityGuardSettings {
@@ -50,15 +60,19 @@ export interface SecurityGuardContext {
  * checks below test all of them, so `.Bandit/Settings.json` on macOS, a
  * `..` detour or a symlink to a protected file is the protected file.
  */
-function absoluteForms(rawPath: string, ctx: SecurityGuardContext): { forms: string[]; canon: CanonicalPath } {
+function canonOptions(ctx: SecurityGuardContext): PathCanonOptions {
   const platform = ctx.platform ?? process.platform;
-  const canon = canonicalizePath(rawPath.trim(), {
+  return {
     workspaceRoot: ctx.workspaceRoot ?? process.cwd(),
     homeDir: ctx.homeDir ?? os.homedir(),
     caseInsensitive: defaultCaseInsensitive(platform),
     windows: platform === 'win32',
     fs: ctx.fs === null ? undefined : (ctx.fs ?? nodePathFs)
-  });
+  };
+}
+
+function absoluteForms(rawPath: string, ctx: SecurityGuardContext): { forms: string[]; canon: CanonicalPath } {
+  const canon = canonicalizePath(rawPath.trim(), canonOptions(ctx));
   const forms = new Set<string>();
   for (const f of [canon.absolute, canon.real?.absolute]) {
     if (f) forms.add(foldPathKey(f, canon.caseInsensitive));
@@ -139,6 +153,76 @@ function checkPrivilegedConfigWrite(
   return { allow: true };
 }
 
+/** Tools whose command line runs programs that can write files. */
+const COMMAND_TOOLS = new Set(['run_command', 'watch_command', 'run_background_command']);
+
+/** The command line of a command tool call, as the permission gate sees it. */
+function commandLineOf(params: Record<string, string>): string {
+  return `${params.cmd ?? params.command ?? ''} ${params.args ?? ''}`.trim();
+}
+
+/** Every path a command writes, deletes or moves away (reads excluded). */
+function commandChanges(params: Record<string, string>, ctx: SecurityGuardContext): CommandPathOp[] {
+  const line = commandLineOf(params);
+  if (!line) return [];
+  return commandWrites(line, canonOptions(ctx)).ops.filter((op) => op.role !== 'read');
+}
+
+/**
+ * The permission files as concrete paths in this workspace, for operands that
+ * are patterns or whole folders (`rm -rf .bandit`, `cp x .band*\/settings.json`,
+ * `rsync --delete src/ .`). Lexical and symlink-resolved roots both.
+ */
+function privilegedConfigPaths(ctx: SecurityGuardContext): Array<{ path: string; suffix: string; what: string; ci: boolean }> {
+  const opts = canonOptions(ctx);
+  const root = canonicalizePath(opts.workspaceRoot ?? '', { ...opts, workspaceRoot: undefined });
+  const ci = root.caseInsensitive;
+  const roots = [...new Set([root.absolute, root.real?.absolute].filter((r): r is string => !!r))];
+  const out: Array<{ path: string; suffix: string; what: string; ci: boolean }> = [];
+  for (const r of roots) {
+    for (const { suffix, what } of PRIVILEGED_CONFIG_SUFFIXES) {
+      out.push({ path: foldPathKey(`${r.replace(/\/+$/, '')}${suffix}`, ci), suffix, what, ci });
+    }
+  }
+  return out;
+}
+
+/**
+ * Always-on: a command that writes, replaces, moves away or deletes the
+ * agent's own permission files (`cp evil.json .bandit/settings.json`,
+ * `mv .bandit/settings.json x`, `ln -sf /tmp/x .bandit/settings.json`,
+ * `rm -rf .bandit`) is the same change as a write_file to them.
+ */
+function checkPrivilegedConfigCommand(params: Record<string, string>, ctx: SecurityGuardContext): SecurityGuardDecision {
+  const ops = commandChanges(params, ctx);
+  if (ops.length === 0) return { allow: true };
+  let concrete: ReturnType<typeof privilegedConfigPaths> | null = null;
+  for (const op of ops) {
+    if (!op.glob) {
+      const verdict = checkPrivilegedConfigWrite(op.path, ctx);
+      if (!verdict.allow) return verdict;
+    }
+    if (!op.glob && !op.recursive) continue;
+    const { forms, canon } = absoluteForms(op.path, ctx);
+    // A recursive operation on a folder above the workspace (`rm -rf /`,
+    // `rm -rf ..`) is the catastrophic-command rules' and the permission
+    // gate's call; this tier covers operations inside the workspace.
+    if (op.recursive && canon.relative === null && (canon.real?.relative ?? null) === null) continue;
+    concrete ??= privilegedConfigPaths(ctx);
+    const patterns = op.recursive ? forms.flatMap((f) => [f, `${f.replace(/\/+$/, '')}/**`]) : forms;
+    for (const target of concrete) {
+      if (patterns.some((f) => pathGlobOverlaps(f, target.path, target.ci))) {
+        return {
+          allow: false,
+          rule: 'privileged-config',
+          reason: `this command would change ${target.suffix.slice(1)} (${op.program} ${op.written}): it controls ${target.what}. This file is edited by the user, not the agent. Ask the user to make the change if it is genuinely needed, and continue with the rest of the task.`
+        };
+      }
+    }
+  }
+  return { allow: true };
+}
+
 /** Recursive+force `rm` aimed at `/`, `~`, `$HOME`, or `/*`. */
 function isCatastrophicRm(cmd: string): boolean {
   if (!/\brm\b/.test(cmd)) return false;
@@ -181,7 +265,7 @@ const SENSITIVE_WRITE_SUFFIXES = [
   '/.bashrc', '/.zshrc', '/.profile', '/.bash_profile'
 ];
 
-function checkWritePath(rawPath: string, ctx: SecurityGuardContext, extraProtected: string[]): SecurityGuardDecision {
+function checkWritePath(rawPath: string, ctx: SecurityGuardContext, extraProtected: string[], checkEscape = true): SecurityGuardDecision {
   const home = ctx.homeDir ?? os.homedir();
   const { forms, canon } = absoluteForms(rawPath, ctx);
   const fold = (p: string) => foldPathKey(p.replace(/\\/g, '/').replace(/^~(?=\/|$)/, home), canon.caseInsensitive);
@@ -202,7 +286,7 @@ function checkWritePath(rawPath: string, ctx: SecurityGuardContext, extraProtect
   // Leaving the workspace: by `..` traversal, or through a symlink inside it.
   // Bare absolute temp paths (e.g. /tmp/x) aren't the guard's job and the
   // host gates them.
-  if (ctx.workspaceRoot && !canon.inside) {
+  if (checkEscape && ctx.workspaceRoot && !canon.inside) {
     if (canon.escapesViaSymlink) {
       return { allow: false, rule: 'write-escape', reason: 'writing outside the workspace root through a symlink inside it' };
     }
@@ -233,6 +317,15 @@ export function evaluateSecurityGuard(
         if (!privileged.allow) return privileged;
       }
     }
+    if (COMMAND_TOOLS.has(call.name)) {
+      const privileged = checkPrivilegedConfigCommand(call.params ?? {}, ctx);
+      if (!privileged.allow) {
+        // With the guard on, a catastrophic-command rule is the more specific name for it.
+        const line = commandLineOf(call.params ?? {});
+        const specific = settings?.enabled ? COMMAND_RULES.find((rule) => rule.test(line)) : undefined;
+        return specific ? { allow: false, rule: specific.id, reason: specific.reason } : privileged;
+      }
+    }
   } catch {
     // Never break a turn — fall through to the opt-in tier.
   }
@@ -251,6 +344,15 @@ export function evaluateSecurityGuard(
       for (const extra of settings.blockCommands ?? []) {
         try { if (new RegExp(extra, 'i').test(cmd)) return { allow: false, rule: 'custom-command', reason: `matched a configured blockCommands pattern (${extra})` }; }
         catch { /* invalid user regex — ignore */ }
+      }
+      // Files the command writes, moves or deletes meet the same system /
+      // credential / protectPaths checks as a write_file to them (literal
+      // operands; `..` and symlink escapes stay the permission gate's call for
+      // commands, which legitimately copy out of the workspace).
+      for (const op of commandChanges(params, ctx)) {
+        if (op.glob) continue;
+        const verdict = checkWritePath(op.path, ctx, settings.protectPaths ?? [], false);
+        if (!verdict.allow) return verdict;
       }
       return { allow: true };
     }
