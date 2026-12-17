@@ -26,6 +26,7 @@
  * via the supplied callback. The original input list is not mutated.
  */
 import type { ParsedToolCall } from '../tool-use-parser';
+import { rewriteShellShapedCalls } from './shellShapeRewrite';
 import { canonicalToolValue } from './toolProgress';
 
 export type ToolCallNormalizeEmit = (type: string, payload?: unknown) => void;
@@ -62,7 +63,17 @@ export interface NormalizeToolCallBatchResult {
 
 export function normalizeToolCallBatch(args: NormalizeToolCallBatchArgs): NormalizeToolCallBatchResult {
   const { iteration, maxParallelTools, maxTotalTools, totalToolsExecuted, emit } = args;
-  let accepted: ParsedToolCall[] = [...args.toolCalls];
+  // 0. run_command calls written in a shell shape with an exact in-process
+  // equivalent (`| head -20`, `| grep x`, `2>/dev/null`, `cd d && prog`) are
+  // rewritten to the grep/head/tail/cwd params before anything checks or runs
+  // them (shellShapeRewrite.ts). Everything else is untouched.
+  let accepted: ParsedToolCall[] = rewriteShellShapedCalls(args.toolCalls, (call, rewrite) => {
+    emit('tool_loop:shell_shape_rewritten', {
+      iteration,
+      tool: call.name,
+      changes: rewrite.changes
+    });
+  });
 
   // 1. Canonical dedup also catches reordered keys before parallel execution.
   // Only runs when there are 2+ calls — single-call iterations

@@ -190,7 +190,7 @@ export function parseToolCalls(text: string): ParsedToolCall[] {
       // Before flat-key support, the parser returned an empty params
       // object for case (4) and the tool immediately errored with
       // "X parameter is required". The eval fixture caught it.
-      const parsed = JSON.parse(block.inner) as {
+      const parsed = parseEnvelopeJson(block.inner, (inner) => repairRawStringEnvelope(inner) !== null) as {
         name?: string;
         params?: Record<string, unknown>;
         arguments?: Record<string, unknown>;
@@ -263,6 +263,68 @@ export function parseToolCalls(text: string): ParsedToolCall[] {
     }
   }
   return results;
+}
+
+/**
+ * JSON.parse, then once more with raw control characters inside string
+ * literals escaped. Models write a multi-line `git commit -m "…"` with real
+ * newlines inside `args`, which is followed by `cwd`, so the raw-string
+ * recovery below (last long value only) cannot read it. findXmlBlocks still
+ * paired the tags (its string walk ignores newlines), so `hasToolCalls` said
+ * yes while this parse said no: the call vanished, nothing ran, and the model
+ * reported "committed" and pushed an empty branch (session 2026-12-12,
+ * HF-016). Only characters that JSON forbids raw inside a string are
+ * touched; everything else must still be valid JSON.
+ */
+export function parseEnvelopeJson(inner: string, leaveToRawRecovery?: (inner: string) => boolean): unknown {
+  try {
+    return JSON.parse(inner);
+  } catch (err) {
+    // A long last value written raw (content, replace, …) is read verbatim by
+    // recoverRawStringToolCalls, which keeps `\\d` in code as typed; JSON
+    // decoding would change it.
+    if (leaveToRawRecovery?.(inner)) {throw err;}
+    const escaped = escapeRawControlCharsInStrings(inner);
+    if (escaped === inner) {throw err;}
+    return JSON.parse(escaped);
+  }
+}
+
+/** Escape raw \n, \r, \t (and other C0 controls) that sit inside JSON string literals. */
+export function escapeRawControlCharsInStrings(text: string): string {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (!inString) {
+      if (ch === '"') {inString = true;}
+      out += ch;
+      continue;
+    }
+    if (escaped) {
+      escaped = false;
+      out += ch;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '"') {
+      inString = false;
+      out += ch;
+      continue;
+    }
+    const code = ch.charCodeAt(0);
+    if (code < 0x20) {
+      out += ch === '\n' ? '\\n' : ch === '\r' ? '\\r' : ch === '\t' ? '\\t' : `\\u${code.toString(16).padStart(4, '0')}`;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
 }
 
 /** Long-text parameters a model is likely to write unescaped; the last one in an envelope is read raw. */
@@ -443,17 +505,10 @@ function findPythonicBlocks(text: string): { raw: string; inner: string }[] {
 
 /** Returns true if the text contains at least one tool call (XML, fenced, bare JSON, or pythonic). */
 export function hasToolCalls(text: string): boolean {
-  if (findXmlBlocks(text).length > 0) {return true;}
-  if (findFenceBlocks(text).length > 0) {return true;}
-  if (findFunctionTagBlocks(text).length > 0) {return true;}
-  // Only run the weaker fallbacks when the stronger ones missed — and against
-  // fence-masked text so a code example isn't read as a tool call (mirrors
-  // parseToolCalls so the two never disagree).
-  const masked = stripFencedCode(text);
-  if (findBareJsonBlocks(masked).length > 0) {return true;}
-  if (findPythonicBlocks(masked).length > 0) {return true;}
-  if (looksLikeAttemptedToolCall(text) && recoverRawStringToolCalls(text).length > 0) {return true;}
-  return false;
+  // Defined by parseToolCalls so the two never disagree. The block finders
+  // alone pair tags around JSON that does not parse; answering "yes" for
+  // those skipped the parse-retry nudge while nothing ran (HF-016).
+  return parseToolCalls(text).length > 0;
 }
 
 /**

@@ -1637,7 +1637,7 @@ const applyPatchTool: AgentTool = {
  * received `"[pr,create,--title,x,--body,y]"` as a single argv. Every
  * invocation failed with `unknown command "[pr,create,…]"`.
  */
-function maybeParseJsonArrayArgs(argsString: string): string[] | null {
+export function maybeParseJsonArrayArgs(argsString: string): string[] | null {
   const trimmed = argsString.trim();
   if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {return null;}
   try {
@@ -2643,7 +2643,7 @@ function rejectionMessage(baseCmd: string): string {
  * - Single and double quotes are STRIPPED from the output (they're
  * delimiters, not content).
  */
-function shellTokenize(input: string): string[] {
+export function shellTokenize(input: string): string[] {
   const out: string[] = [];
   let current = '';
   let inSingle = false;

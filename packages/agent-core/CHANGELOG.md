@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.126
+
+- A `<tool_call>` whose JSON holds raw newlines in a string that is not the last parameter (a multi-line `git commit -m "…"` in `args`, followed by `cwd`) is parsed: raw control characters inside string literals are escaped and the envelope parsed again. A long last value (`content`, `replace`, …) is still read verbatim by the raw-string recovery. `hasToolCalls` is now defined by `parseToolCalls`, so a block the finders pair but nothing can read no longer counts as a call: the parse-retry nudge fires instead of the call silently vanishing (CLI session 2026-12-12: the commit never ran, the model reported it and pushed an empty branch; HF-016).
+- `run_command` calls written in a shell shape with an exact in-process equivalent are rewritten before the permission check sees them (`loop/shellShapeRewrite.ts`, event `tool_loop:shell_shape_rewritten`): `| grep [-i] [-E] PAT`, `| head [-n] N`, `| tail [-n] N` (in that order) become the grep/head/tail params, `2>/dev/null` / `2>&1` are dropped (stderr is returned separately), and `cd DIR && prog …` becomes `cwd`. `||`, `;`, `>`, a second program, `grep -v`, other pipe targets, quoted operators and JSON-array args are left alone and still refused. 25 such refusals in 12 turns of real CLI sessions (HF-017). `shellTokenize` and `maybeParseJsonArrayArgs` are exported from core-tools.
+
 ## 1.6.125
 
 - Permission checks inspect literal shell command strings, including nested `sh -c` and combined shell flags. A quoted script or newline no longer hides a write to a denied file. These are additional deny candidates only; ordinary quoted data is not interpreted as a command.
