@@ -13,6 +13,7 @@
  * file is a smell — it means the distiller is too eager.
  */
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { normalizeLesson } from '@burtson-labs/agent-core';
 
@@ -25,6 +26,33 @@ const HEADER = [
   '     with `/lessons clear`. Bandit reads this back on future turns. -->',
   ''
 ].join('\n');
+
+/** Header for ~/.bandit/lessons.md, which loads in every workspace. */
+const GLOBAL_HEADER = [
+  '# Learned lessons (global)',
+  '',
+  '<!-- Lessons that apply in EVERY workspace (promoted with `/lessons promote`).',
+  '     Repo-specific lessons belong in that repo\'s .bandit/lessons.md, not here.',
+  '     Machine-distilled and lower-trust than BANDIT.md: edit freely. -->',
+  ''
+].join('\n');
+
+/**
+ * True when `cwd`'s lessons file is the global one: the home directory's
+ * `.bandit` is the user's Bandit home, so a session started in `~` would
+ * otherwise write "THIS repo" lessons into the file every workspace loads
+ * (2026-12-17: 45 lessons from six repos and clients, loaded everywhere).
+ */
+export function isGlobalLessonsRoot(cwd: string, home: string = os.homedir()): boolean {
+  const real = (p: string): string => {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  return real(cwd) === real(home);
+}
 
 /** Hard cap — beyond this the store is noise, so the oldest fall off. */
 const MAX_LESSONS = 40;
@@ -89,7 +117,8 @@ function writeLessons(cwd: string, lessons: string[]): void {
     const abs = lessonsPath(cwd);
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     const body = lessons.map((l) => `- ${l}`).join('\n');
-    fs.writeFileSync(abs, `${HEADER}${body}\n`, 'utf-8');
+    const header = isGlobalLessonsRoot(cwd) ? GLOBAL_HEADER : HEADER;
+    fs.writeFileSync(abs, `${header}${body}\n`, 'utf-8');
   } catch {
     /* best-effort — a learning-memory write must never break a turn */
   }

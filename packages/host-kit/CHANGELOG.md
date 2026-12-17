@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.91
+
+- `isGlobalLessonsRoot(cwd)`: true when `cwd` is the home directory, whose `.bandit/lessons.md` is the global lessons file every workspace loads. The global file is written with its own header instead of "durable facts about THIS repo". Hosts use it to keep auto-distilled repo lessons out of the global file (HF-018).
+
 ## 0.4.90
 
 - A shell operator inside a quoted argument no longer makes a `run_command` call `compound-command`: `git commit -m "fix A & B; tidy"`, `gh pr create --title "A & B"` and `grep -n "a | b" src` are one program with one argument each (run_command's executor strips the quotes and runs no shell), so they get their ordinary tier instead of going to review. Operators count only as unquoted words; elements of a JSON-array `args` never count. `ls && rm x`, `cat a | sh`, `echo x > f`, `git commit -m "x" && git push` and any line with unbalanced quotes are still compound, and the critical rules still see a command chained behind an unquoted operator.

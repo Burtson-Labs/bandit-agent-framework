@@ -25,7 +25,7 @@ export {
 } from './memoryIndex';
 export { buildReadMemoryTool } from './tools/readMemoryTool';
 // Learning memory — the .bandit/lessons.md store (distiller is in agent-core).
-export { lessonsPath, loadLessons, addLesson, clearLessons, type AddLessonResult } from './lessons';
+export { lessonsPath, loadLessons, addLesson, clearLessons, isGlobalLessonsRoot, type AddLessonResult } from './lessons';
 // Bandit Artifacts (cloud) — publish a shareable artifact to S3Api, get a URL.
 export {
   publishArtifact,

@@ -62,3 +62,37 @@ describe('lesson store', () => {
 });
 
 afterEach(() => { try { rmSync(cwd, { recursive: true, force: true }); } catch { /* ignore */ } });
+
+describe('global lessons root (session started in the home directory)', () => {
+  it('recognises the home directory, through a symlink too, and nothing else', async () => {
+    const { isGlobalLessonsRoot } = await import('../src/lessons');
+    const { symlinkSync, mkdirSync, unlinkSync } = await import('fs');
+    expect(isGlobalLessonsRoot(cwd, cwd)).toBe(true);
+    mkdirSync(path.join(cwd, 'repo'));
+    expect(isGlobalLessonsRoot(path.join(cwd, 'repo'), cwd)).toBe(false);
+    const link = path.join(tmpdir(), `bandit-lessons-link-${process.pid}-${Date.now()}`);
+    symlinkSync(cwd, link);
+    try {
+      expect(isGlobalLessonsRoot(link, cwd)).toBe(true);
+    } finally {
+      unlinkSync(link);
+    }
+  });
+
+  it('writes the global header, not "THIS repo", into ~/.bandit/lessons.md', async () => {
+    const { readFileSync } = await import('fs');
+    const prev = process.env.HOME;
+    process.env.HOME = cwd;
+    try {
+      addLesson(cwd, 'Prefer pnpm over npm in every project.');
+      const text = readFileSync(lessonsPath(cwd), 'utf-8');
+      expect(text).toContain('Learned lessons (global)');
+      expect(text).not.toContain('THIS repo');
+      const repo = path.join(cwd, 'repo');
+      addLesson(repo, 'This repo deploys with kubectl apply -k k8s.');
+      expect(readFileSync(lessonsPath(repo), 'utf-8')).toContain('THIS repo');
+    } finally {
+      process.env.HOME = prev;
+    }
+  });
+});
