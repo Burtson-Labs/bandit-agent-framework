@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BANDIT_FENCE,
   banditFence,
+  closeOpenBanditFence,
   findBanditFences,
   hasOpenBanditFence,
   stripBanditFenceBlocks,
@@ -43,5 +44,14 @@ describe('bandit-* fences', () => {
     const text = 'a\n````bandit-tl\n{"x":1}\n````\nb\n```ts\nx\n```\nc';
     expect(stripBanditFenceBlocks(text, ['bandit-tl'])).toBe('a\n\nb\n```ts\nx\n```\nc');
     expect(stripBanditFenceBlocks(text, ['bandit-run'])).toBe(text);
+  });
+
+  it('closeOpenBanditFence closes with the opener\'s own tick count', () => {
+    expect(closeOpenBanditFence('a\n````bandit-reasoning\nx\n```\n', 'bandit-reasoning')).toBe(
+      'a\n````bandit-reasoning\nx\n```\n````\n'
+    );
+    expect(closeOpenBanditFence('```bandit-reasoning\nx  ', 'bandit-reasoning')).toBe('```bandit-reasoning\nx\n```\n');
+    const closed = '````bandit-reasoning\nx\n````\n';
+    expect(closeOpenBanditFence(closed, 'bandit-reasoning')).toBe(closed);
   });
 });
