@@ -182,6 +182,7 @@ import type {
 } from '../messages';
 import { PromptTurnTracker } from './services/promptTurnTracker';
 import { extensionOfflineMode, offlineRefusal } from '../helpers/offlineMode';
+import { remoteControlRefusal } from '../helpers/remoteControlPolicy';
 
 export class BanditStealthViewProvider implements vscode.WebviewViewProvider, vscode.Disposable, ProviderContext {
   public static readonly viewType = 'banditStealth.chat';
@@ -2059,6 +2060,8 @@ export class BanditStealthViewProvider implements vscode.WebviewViewProvider, vs
     if (action === 'on') {
       const offline = extensionOfflineMode();
       if (offline.offline) {return offlineRefusal('remote control (/remote)', offline);}
+      const policyRefusal = remoteControlRefusal();
+      if (policyRefusal) {return policyRefusal;}
     }
 
     if (action !== 'on') {
