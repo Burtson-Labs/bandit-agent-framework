@@ -108,6 +108,30 @@ describe('buildTaskTool', () => {
     expect(r2.isError).toBe(true);
   });
 
+  it('takes prompt / description (other hosts\' Task shape) as the goal; goal wins', async () => {
+    const parentRegistry = new ToolRegistry();
+    const { chat } = buildScriptedChat(() => 'Done.');
+    const store = buildInMemoryBackgroundStore();
+    const tool = buildTaskTool({ chat, parentRegistry, ctx: testCtx, backgroundStore: store });
+    const r1 = await tool.execute(
+      { description: 'Find logs', prompt: 'list the log files under var/', run_in_background: 'true' },
+      testCtx
+    );
+    expect(r1.isError).toBe(false);
+    const r2 = await tool.execute({ description: 'count the tests', run_in_background: 'true' }, testCtx);
+    expect(r2.isError).toBe(false);
+    const r3 = await tool.execute(
+      { goal: 'the real goal', prompt: 'ignored', run_in_background: 'true' },
+      testCtx
+    );
+    expect(r3.isError).toBe(false);
+    const goals = [...store.records.values()].map((r) => r.goal);
+    expect(goals).toEqual(['list the log files under var/', 'count the tests', 'the real goal']);
+    const none = await tool.execute({ description: '  ', prompt: '' }, testCtx);
+    expect(none.isError).toBe(true);
+    expect(none.output).toMatch(/goal parameter is required/);
+  });
+
   it('runs a foreground subagent and returns its synopsis', async () => {
     const parentRegistry = new ToolRegistry();
     const recRead = { calls: 0 };

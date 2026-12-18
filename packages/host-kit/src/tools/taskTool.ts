@@ -318,11 +318,23 @@ export function buildTaskTool(opts: TaskToolOptions): AgentTool {
       { name: 'run_in_background', description: 'Optional. When "true", spawn the subagent in the background and return immediately with a task id. The subagent\'s synopsis is auto-injected into a later turn when it completes, so you can keep responding to the user while it runs. Use this for investigations that would otherwise take 30+ seconds and don\'t block the user\'s next question. Default: false (synchronous, parent waits).', required: false }
     ],
     async execute(params: Record<string, string>, _ctx: ToolExecutionContext): Promise<ToolResult> {
-      const goal = params.goal?.trim();
+      // `prompt` and `description` are what other agent hosts call these
+      // (Claude Code's Task tool); models carry them over. A 2026-12-09
+      // Bandit CLI turn failed twice on {description, prompt} with
+      // "goal parameter is required". `goal` wins when given.
+      const prompt = params.prompt?.trim();
+      const description = params.description?.trim();
+      const goal = params.goal?.trim() || prompt || description;
       if (!goal) {
         return { output: 'Error: goal parameter is required.', isError: true };
       }
-      const context = params.context?.trim();
+      // When the goal came from `prompt`, a separate `description` is its
+      // short label: keep it as context rather than dropping it.
+      const context =
+        params.context?.trim() ||
+        (!params.goal?.trim() && prompt && description && description !== prompt
+          ? description
+          : undefined);
       const wantsBackground = String(params.run_in_background ?? '').toLowerCase() === 'true';
 
       // Background path: spawn detached, return immediately with a task
