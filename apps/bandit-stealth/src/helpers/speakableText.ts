@@ -19,6 +19,7 @@
  * Returns an empty string when the message is essentially all code / tool
  * activity with no prose — caller uses that signal to skip TTS.
  */
+import { stripBanditFenceBlocks } from '@burtson-labs/agent-core';
 export function extractSpeakableText(content: string): string {
   if (!content) {return '';}
   let text = content;
@@ -31,8 +32,9 @@ export function extractSpeakableText(content: string): string {
   text = text.replace(/<think\b[\s\S]*?<\/think\s*>/gi, ' ');
   text = text.replace(/<think\b[\s\S]*$/i, ' ');
   // Same for our own bandit-reasoning fence convention.
-  text = text.replace(/```bandit-reasoning\b[\s\S]*?```/gi, ' ');
-  text = text.replace(/```bandit-reasoning\b[\s\S]*$/i, ' ');
+  // And every other bandit-* card fence (tl, run, subagent, permission):
+  // three or four backticks, CommonMark closing (agent-core banditFences).
+  text = stripBanditFenceBlocks(text, undefined, ' ');
   // Drop fenced blocks of any kind (``` / ~~~ / language-tagged).
   text = text.replace(/```[\s\S]*?```/g, ' ');
   text = text.replace(/~~~[\s\S]*?~~~/g, ' ');

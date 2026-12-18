@@ -1,3 +1,4 @@
+import { banditFence } from '@burtson-labs/agent-core';
 import type { BackgroundTaskStore, TurnLogger } from '@burtson-labs/host-kit';
 import { TurnState } from '../turnState';
 import { formatToolPrimaryDisplay } from '../../helpers/formatting';
@@ -198,7 +199,7 @@ export function handleSubagentEvent(type: string, payload: unknown, deps: Subage
       // may have started a new turn. Either way, an append-and-sync
       // to a detached entry would silently miss the UI.
       if (isAssistantEntryLive()) {
-        assistantEntry.content += `\n\n\`\`\`bandit-subagent\n${fence}\n\`\`\`\n`;
+        assistantEntry.content += `\n\n${banditFence('bandit-subagent', fence)}\n`;
         assistantEntry.payload = assistantEntry.content;
         syncState();
       }
@@ -227,7 +228,7 @@ export function handleSubagentEvent(type: string, payload: unknown, deps: Subage
         isError: true
       });
       if (isAssistantEntryLive()) {
-        assistantEntry.content += `\n\n\`\`\`bandit-subagent\n${fence}\n\`\`\`\n`;
+        assistantEntry.content += `\n\n${banditFence('bandit-subagent', fence)}\n`;
         assistantEntry.payload = assistantEntry.content;
         syncState();
       }

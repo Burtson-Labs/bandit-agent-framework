@@ -1,5 +1,6 @@
 import type { TurnLogger } from '@burtson-labs/host-kit';
 import { previewText } from '@burtson-labs/host-kit';
+import { closeOpenBanditFence } from '@burtson-labs/agent-core';
 import type { StatusIndicatorController } from '../statusIndicators';
 import type { TurnState } from '../turnState';
 
@@ -154,17 +155,20 @@ export function handleChatEvent(type: string, payload: unknown, deps: ChatEventD
     // streaming and only surface via finalResponse at turn-end,
     // which is why users saw "reasoning" cards appear AFTER
     // the work it described had finished.
-    const openMarkerIdx = chunkText.indexOf('```bandit-reasoning');
-    const closeMarkerRe = /^\s*```\s*(?:\n|$)/m;
-    if (openMarkerIdx >= 0) {
+    // Opener of three or more backticks; the closer must be a line of at
+    // least as many (CommonMark), so a ``` inside a four-backtick block
+    // does not end it.
+    const openMatch = /`{3,}(?=bandit-reasoning)/.exec(chunkText);
+    const openMarkerIdx = openMatch ? openMatch.index : -1;
+    if (openMatch) {
       state.inReasoningFence = true;
+      state.reasoningFenceTicks = openMatch[0].length;
     }
-    // The reasoning fence closes when a bare ``` line appears
-    // after the open marker. The wrap generator emits a
-    // standalone `\n```\n` closer — match conservatively so we
-    // don't false-close on triple-backticks inside the reasoning
-    // body (unlikely but possible if a model quotes code in its
-    // chain-of-thought).
+    const closeMarkerRe = new RegExp(`^\\s*\`{${state.reasoningFenceTicks},}\\s*(?:\\n|$)`, 'm');
+    // The reasoning fence closes when a bare backtick line of at least
+    // the opener's length appears after the open marker. The wrap
+    // generator emits a standalone `\n````\n` closer; a model quoting
+    // code in its chain-of-thought writes ``` lines, which stay inside.
     const wasInFence = state.inReasoningFence;
     if (state.inReasoningFence && openMarkerIdx === -1 && closeMarkerRe.test(chunkText)) {
       state.inReasoningFence = false;
@@ -236,11 +240,7 @@ export function handleChatEvent(type: string, payload: unknown, deps: ChatEventD
       // then vanishes on every tool call" flicker. Close the fence
       // when the model never did, so the kept text renders as a
       // finished card.
-      let kept = iterationSegment.slice(0, markerIdx);
-      const lastOpen = kept.lastIndexOf('```bandit-reasoning');
-      if (lastOpen !== -1 && !/\n\s*```/.test(kept.slice(lastOpen + '```bandit-reasoning'.length))) {
-        kept = kept.replace(/\s*$/, '') + '\n```\n';
-      }
+      const kept = closeOpenBanditFence(iterationSegment.slice(0, markerIdx), 'bandit-reasoning');
       state.inReasoningFence = false;
       assistantEntry.content = assistantEntry.content.slice(0, state.currentIterationStartLength) + kept;
       assistantEntry.payload = assistantEntry.content;

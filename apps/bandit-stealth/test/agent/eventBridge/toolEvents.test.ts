@@ -142,6 +142,22 @@ describe('handleToolEvent', () => {
     expect(deps._indicators.startThinking).not.toHaveBeenCalled();
   });
 
+  it('emits four-backtick bandit-tl rows that tool_result still flips to done', async () => {
+    const state = new TurnState(makeEntry(''));
+    const deps = makeDeps(state);
+    await handleToolEvent('tool_loop:tool_execute', { name: 'search_code', params: { pattern: 'foo' } }, deps);
+    expect(state.assistantEntry.content).toMatch(/\n````bandit-tl\n\{[^\n]*\}\n````\n/);
+    await handleToolEvent('tool_loop:tool_result', { name: 'search_code', isError: false, outputLength: 1, outputSnippet: 'x' }, deps);
+    expect(state.assistantEntry.content).toMatch(/\n````bandit-tl\n\{[^\n]*"status":"done"[^\n]*\}\n````\n/);
+  });
+
+  it('tool_execute closes an open four-backtick reasoning fence (with a ``` inside) before the tl row', async () => {
+    const state = new TurnState(makeEntry('\n````bandit-reasoning\nI will run:\n```\nls\n```\n'));
+    const deps = makeDeps(state);
+    await handleToolEvent('tool_loop:tool_execute', { name: 'search_code', params: { pattern: 'foo' } }, deps);
+    expect(state.assistantEntry.content).toMatch(/```\nls\n```\n````\n+````bandit-tl\n/);
+  });
+
   it('tool_execute on `task` restarts the thinking indicator to break the silent-subagent freeze', async () => {
     const state = new TurnState(makeEntry(''));
     const deps = makeDeps(state);
