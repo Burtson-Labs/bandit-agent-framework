@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.93
+
+- Turn log: `openTurnLog().append` writes through one ordered queue (new `createTurnLogAppender`, exported with `redactLogValue`). Lines land in the order they were recorded, awaiting any append or the new `flush()` means every earlier line is written, and a briefly locked file (EBUSY / EPERM / EACCES on Windows) is retried with a short backoff instead of dropping the line. Logging still never throws.
+- `task` takes `prompt` or `description` as its goal when `goal` is missing.
+- The subagent synopsis strips `bandit-reasoning` with agent-core's CommonMark fence reader (four-backtick fences).
+
 ## 0.4.92
 
 - Workspace path rules hold against destructive and relocating commands by every operand and spelling: `evaluatePermission` / `permissionRuleMatches` / new `commandTouchesPathRule` check each operand from agent-core `commandWrites(...).ops` (sources and destinations of mv/cp/ln/rsync/install, rm/rmdir/unlink, find -delete) on its canonical path; a pattern operand or a recursive one (`rm -rf .`, `rsync --delete src/ .`) is denied when it could reach a denied path; copy sources meet `read_file` rules; file ask rules ask. A rule that matches anywhere (`**/.env`) against a folder being deleted looks inside the folder (bounded). `nodePathFs.readdir` added.

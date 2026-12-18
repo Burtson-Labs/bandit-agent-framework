@@ -33,8 +33,80 @@ const MAX_PREVIEW_CHARS = 2048;
 const LOG_DIR = '.bandit/turns';
 
 export interface TurnLogger {
+  /** Queue one line. Resolves once this line and every earlier one is written
+   *  (or given up on); never rejects. */
   append(event: Record<string, unknown>): Promise<void>;
+  /** Resolves once every line appended so far has been written (or given up on). */
+  flush(): Promise<void>;
   readonly filePath: string;
+}
+
+export interface TurnLogAppenderOptions {
+  /** Injected for tests. Defaults to fs.promises.appendFile. */
+  appendFile?: (file: string, data: string) => Promise<void>;
+  /** Extra attempts after a transient failure (default 5). */
+  retries?: number;
+  /** Backoff before retry n is n x retryDelayMs (default 20). */
+  retryDelayMs?: number;
+  /** Clock for the line's `t`. Injected for tests. */
+  now?: () => Date;
+}
+
+/** Errors a brief lock or handle pressure raises; worth another try. Windows
+ *  fails an open with EBUSY / EPERM / EACCES while another handle, Defender or
+ *  the indexer has the new file. */
+const TRANSIENT_WRITE_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'EAGAIN', 'EMFILE', 'ENFILE']);
+
+const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * The turn log's writer. Hosts mostly fire `append` without awaiting it, so
+ * each append joins one queue: lines land in the order they were recorded,
+ * awaiting any append (or `flush`) means every earlier line is on disk, and a
+ * transient error is retried with a short backoff. After the retries the line
+ * is dropped: logging never breaks a turn. Each line is stamped and redacted
+ * when it is recorded, not when the queue reaches it.
+ *
+ * Before 0.4.93 every append opened the file on its own, so concurrent
+ * appends could interleave, and a briefly locked file on Windows dropped the
+ * line silently (a CLI run lost `plan-auto-advance` that way).
+ */
+export function createTurnLogAppender(filePath: string, opts: TurnLogAppenderOptions = {}): TurnLogger {
+  const appendFile = opts.appendFile ?? ((file: string, data: string) => fs.promises.appendFile(file, data));
+  const retries = opts.retries ?? 5;
+  const retryDelayMs = opts.retryDelayMs ?? 20;
+  const now = opts.now ?? (() => new Date());
+  let tail: Promise<void> = Promise.resolve();
+
+  const write = async (line: string): Promise<void> => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await appendFile(filePath, line);
+        return;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        if (attempt >= retries || !code || !TRANSIENT_WRITE_CODES.has(code)) return;
+        await delay(retryDelayMs * (attempt + 1));
+      }
+    }
+  };
+
+  return {
+    filePath,
+    append(event: Record<string, unknown>): Promise<void> {
+      let line: string;
+      try {
+        line = JSON.stringify({ t: now().toISOString(), ...redactLogValue(event) as Record<string, unknown> }) + '\n';
+      } catch {
+        return tail;
+      }
+      tail = tail.then(() => write(line)).catch(() => undefined);
+      return tail;
+    },
+    flush(): Promise<void> {
+      return tail;
+    }
+  };
 }
 
 export interface TurnLogEvent {
@@ -108,17 +180,7 @@ export async function openTurnLog(workspaceRoot: string): Promise<TurnLogger> {
   const iso = new Date().toISOString().replace(/[:.]/g, '-');
   const rand = Math.random().toString(36).slice(2, 6);
   const filePath = path.join(dir, `turn-${iso}-${rand}.jsonl`);
-  return {
-    filePath,
-    async append(event: Record<string, unknown>): Promise<void> {
-      try {
-        const line = JSON.stringify({ t: new Date().toISOString(), ...redactLogValue(event) as Record<string, unknown> }) + '\n';
-        await fs.promises.appendFile(filePath, line);
-      } catch {
-        // Logging must never break the agent. Swallow write errors.
-      }
-    }
-  };
+  return createTurnLogAppender(filePath);
 }
 
 /**
