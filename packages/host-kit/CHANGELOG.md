@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.94
+
+- Workspace path rules hold against archive extraction, PowerShell and cmd.exe file commands and reads, through agent-core 1.6.131 `commandWrites`: `tar -xzf release.tgz` / `unzip x.zip` / `7z x` / `Expand-Archive` into a folder that holds (or is) a denied path is denied, into another folder allowed; `Remove-Item`, `Move-Item`, `Copy-Item`, `Set-Content`, `New-Item -ItemType SymbolicLink`, `del`, `rd /s`, `move`, `copy`, `xcopy`, `robocopy /MIR`, `mklink` and their nested `powershell -Command` / `cmd /c` forms meet `write_file:`/`delete_file:` rules by every Windows spelling (backslashes, drive letters, case, `%CD%`); `cat`, `head`, `tail`, `type`, `Get-Content`, `grep -r`, `sed`, `curl -T`, `tar -c`, `scp` and the other read programs meet `read_file:` rules (`read_file:secrets/**`, `read_file:~/.ssh/**`) by every spelling. On Windows (`permissionPathContext`, `windows: true`) the top-level line is read as cmd.exe.
+- A rule's `~` and workspace-relative folder resolve without `fs` (`realPatternForm`): `read_file:~/.ssh/**` met only the literal `~` spelling in a context without disk access; it now meets `/home/u/.ssh/id_rsa`, `$HOME/.ssh/id_rsa` and `cd && cat .ssh/id_rsa` too.
+- A rule that matches anywhere (`**/.env`) against a folder being read (`tar -czf x.tgz app`, `cp -r app /tmp`, `grep -r x app`) looks inside the folder like it does for a folder being deleted; a folder being written into keeps the overlap answer (new files may appear).
+- Table test: 2262 cases (991 failed on 0.4.92 / agent-core 1.6.129).
+
 ## 0.4.93
 
 - Turn log: `openTurnLog().append` writes through one ordered queue (new `createTurnLogAppender`, exported with `redactLogValue`). Lines land in the order they were recorded, awaiting any append or the new `flush()` means every earlier line is written, and a briefly locked file (EBUSY / EPERM / EACCES on Windows) is retried with a short backoff instead of dropping the line. Logging still never throws.

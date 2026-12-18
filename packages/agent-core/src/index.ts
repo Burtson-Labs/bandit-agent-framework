@@ -88,7 +88,7 @@ export {
   type PathCanonOptions,
   type PathFsOps
 } from './security/pathCanon';
-export { commandWrites, tokenizeCommand, type CommandWrites, type CommandPathOp } from './security/commandPaths';
+export { commandWrites, tokenizeCommand, type CommandWrites, type CommandPathOp, type ShellDialect } from './security/commandPaths';
 export { pathGlobOverlaps, expandPathGlob, braceExpand, segmentGlobRegex } from './security/pathGlob';
 
 // Opt-in OTLP telemetry exporter — shared by the CLI and IDE host. Host-agnostic

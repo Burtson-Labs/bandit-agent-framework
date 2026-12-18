@@ -417,9 +417,11 @@ export function commandTouchesPathRule(ops: readonly CommandPathOp[], patterns: 
     for (const tool of tools) {
       for (const ruleForm of pathRuleForms(tool, patterns, c.caseInsensitive, true, pathCtx)) {
         // A rule that matches anywhere (`**/.env`) overlaps every folder. For a
-        // folder being deleted, look at what is in it instead (bounded; over
-        // the bound, the overlap answer stands).
-        if (!op.glob && op.role === 'delete' && /^[*?[{]/.test(ruleForm)) {
+        // folder being deleted or read (archived, copied out, searched), look
+        // at what is in it instead (bounded; over the bound, the overlap answer
+        // stands). A folder being written into may receive new files, so the
+        // overlap stands for writes.
+        if (!op.glob && op.role !== 'write' && /^[*?[{]/.test(ruleForm)) {
           const found = treeMatches(c, ruleForm, pathCtx);
           if (found !== null) {
             if (found) return true;
@@ -437,8 +439,9 @@ const TREE_WALK_LIMIT = 5000;
 
 /**
  * Does anything inside the folder `c` meet `ruleForm`? Symlinks are not
- * followed (rm -r removes the link). Null when the host cannot list folders
- * or the tree is larger than TREE_WALK_LIMIT entries.
+ * followed (rm -r removes the link; tar and cp -r keep it as a link). Null
+ * when the host cannot list folders or the tree is larger than
+ * TREE_WALK_LIMIT entries.
  */
 function treeMatches(c: ReturnType<typeof canonicalizePath>, ruleForm: string, pathCtx?: PermissionPathContext): boolean | null {
   const fs = pathCtx?.fs;
@@ -558,7 +561,8 @@ function pathRuleForms(
  * literal folder or nothing changes.
  */
 function realPatternForm(rawArg: string, caseInsensitive: boolean, pathCtx?: PermissionPathContext): string | null {
-  if (!pathCtx?.fs) return null;
+  // `~` and the workspace root resolve lexically; `fs` adds symlink resolution.
+  if (!pathCtx) return null;
   const spelled = rawArg.trim().replace(/\\/g, '/');
   const parts = spelled.split('/');
   const firstGlob = parts.findIndex((seg) => /[*?{[]/.test(seg));
