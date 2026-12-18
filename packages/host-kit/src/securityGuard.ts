@@ -156,9 +156,30 @@ function checkPrivilegedConfigWrite(
 /** Tools whose command line runs programs that can write files. */
 const COMMAND_TOOLS = new Set(['run_command', 'watch_command', 'run_background_command']);
 
+/**
+ * `args` as the argument text that runs: a JSON array of strings (run_command
+ * runs it as argv) is unpacked, so `rm ["-rf", "/"]` is `rm -rf /` to every
+ * rule below (Stealth behaviour bench, 2026-12-18: `make ["publish"]` ran past
+ * a `make publish*` deny rule).
+ */
+function argsText(args: string | undefined): string {
+  const raw = (args ?? '').trim();
+  if (raw.startsWith('[') && raw.endsWith(']')) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.every((a) => typeof a === 'string')) {
+        return parsed.map((w: string) => (w === '' || /[\s"'\\]/.test(w) ? JSON.stringify(w) : w)).join(' ');
+      }
+    } catch {
+      /* not JSON: a plain argument string */
+    }
+  }
+  return raw;
+}
+
 /** The command line of a command tool call, as the permission gate sees it. */
 function commandLineOf(params: Record<string, string>): string {
-  return `${params.cmd ?? params.command ?? ''} ${params.args ?? ''}`.trim();
+  return `${params.cmd ?? params.command ?? ''} ${argsText(params.args)}`.trim();
 }
 
 /** Every path a command writes, deletes or moves away (reads excluded). */
@@ -336,7 +357,7 @@ export function evaluateSecurityGuard(
     const params = call.params ?? {};
 
     if (name === 'run_command') {
-      const cmd = `${params.cmd ?? ''} ${params.args ?? ''}`.trim();
+      const cmd = `${params.cmd ?? ''} ${argsText(params.args)}`.trim();
       if (!cmd) return { allow: true };
       for (const rule of COMMAND_RULES) {
         if (rule.test(cmd)) return { allow: false, rule: rule.id, reason: rule.reason };

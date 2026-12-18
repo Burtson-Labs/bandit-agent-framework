@@ -208,3 +208,17 @@ describe('config', () => {
     expect(evaluateSecurityGuard({ name: 'read_file', params: { path: '/etc/passwd' } }, ON).allow).toBe(true);
   });
 });
+
+describe('JSON-array args are read as the command that runs', () => {
+  it('blocks rm ["-rf", "/"] like rm -rf /', () => {
+    const check = (args: string) =>
+      evaluateSecurityGuard(
+        { name: 'run_command', params: { cmd: 'rm', args } },
+        { enabled: true },
+        { workspaceRoot: '/w' },
+      ).allow;
+    expect(check('-rf /')).toBe(false);
+    expect(check('["-rf", "/"]')).toBe(false);
+    expect(check('[ "-rf", "/" ]')).toBe(false);
+  });
+});
