@@ -15,6 +15,7 @@
 import {
   ToolUseLoop,
   ToolRegistry,
+  stripReasoningFences,
   type AgentTool,
   type ChatFn,
   type ToolExecutionContext,
@@ -49,9 +50,8 @@ function resolveSubagentLoopOptions(
  * answer.
  */
 function sanitizeSubagentSynopsis(raw: string): string {
-  return raw
-    .replace(/```bandit-reasoning\b[\s\S]*?```/gi, '')
-    .replace(/```bandit-reasoning\b[\s\S]*$/i, '')
+  // Three or four backticks, CommonMark closing (agent-core banditFences).
+  return stripReasoningFences(raw)
     .replace(/<think\b[\s\S]*?<\/think\s*>/gi, '')
     .replace(/<think\b[\s\S]*$/i, '')
     .trim();
