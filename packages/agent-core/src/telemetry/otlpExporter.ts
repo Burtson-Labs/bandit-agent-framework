@@ -142,6 +142,9 @@ export class TelemetryExporter {
   private turnChunkChars = 0;
   private turnTokens = 0;
   private ttftSeconds: number | null = null;
+  /** The host's categorical labels for this turn (startTurn `attrs`); also
+   *  the labels of the `bandit.turn.count` data point. */
+  private turnLabels: Record<string, string> = {};
 
   constructor(cfg: TelemetryConfig, opts?: { now?: () => number; sink?: (path: string, body: unknown) => Promise<void> }) {
     this.cfg = cfg;
@@ -149,7 +152,14 @@ export class TelemetryExporter {
     this.sink = opts?.sink;
   }
 
-  startTurn(goal: string, model: string): void {
+  /**
+   * `attrs`: short categorical labels for the turn (hosts pass
+   * `'bandit.permission.mode'`: plan | ask | auto | dangerous, so modes can
+   * be counted per turn). Values are clipped to 64 characters and
+   * secret-redacted like the goal; keys are taken as given, so a host must not
+   * put free text here.
+   */
+  startTurn(goal: string, model: string, attrs: Record<string, string | undefined> = {}): void {
     this.traceId = hex(16);
     this.model = model;
     this.turnChunkChars = 0;
@@ -159,11 +169,13 @@ export class TelemetryExporter {
     this.llmFirstChunkMs = 0;
     this.openTools = [];
     this.completedSpans = [];
+    this.turnLabels = {};
+    for (const [k, v] of Object.entries(attrs)) if (v !== undefined && v !== '') this.turnLabels[k] = clip(v, 64);
     this.turn = {
       spanId: hex(8),
       name: 'agent.turn',
       startMs: this.now(),
-      attrs: { 'gen_ai.request.model': model, 'bandit.turn.goal': clip(goal, 160) }
+      attrs: { 'gen_ai.request.model': model, 'bandit.turn.goal': clip(goal, 160), ...this.turnLabels }
     };
   }
 
@@ -288,6 +300,10 @@ export class TelemetryExporter {
       metrics.push({ name: 'bandit.llm.ttft', unit: 's', histogram: { aggregationTemporality: 1, dataPoints: [histogramPoint(this.ttftSeconds, TTFT_BUCKETS, { 'gen_ai.request.model': this.model }, start, end)] } });
     }
     metrics.push({ name: 'bandit.turn.duration', unit: 's', histogram: { aggregationTemporality: 1, dataPoints: [histogramPoint((end - start) / 1000, DURATION_BUCKETS, { 'gen_ai.request.model': this.model }, start, end)] } });
+    // One per turn, labelled with the host's categorical labels (the
+    // permission mode among them), so "turns per mode" is a sum over this
+    // series. Counts only: no goal, no text.
+    metrics.push({ name: 'bandit.turn.count', sum: { aggregationTemporality: 1, isMonotonic: true, dataPoints: [sumPoint(1, { 'gen_ai.request.model': this.model, ...this.turnLabels }, start, end)] } });
     return {
       resourceMetrics: [{
         resource: { attributes: toAttrs({ 'service.name': this.cfg.serviceName }) },

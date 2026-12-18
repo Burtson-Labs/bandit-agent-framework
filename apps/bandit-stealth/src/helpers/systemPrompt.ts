@@ -14,6 +14,7 @@
  */
 import type * as vscode from 'vscode';
 import { buildExtensionSystemPrompt, type ProviderKind } from '@burtson-labs/stealth-core-runtime';
+import { effectivePermissionMode } from './permissionModeResolver';
 
 export interface BuildSystemPromptOptions {
   providerKind: ProviderKind;
@@ -65,7 +66,7 @@ export function buildSystemPrompt(options: BuildSystemPromptOptions): string | u
   // Plan-mode reminder — only present when plan mode is active, so the model
   // plans immediately instead of attempting a change and being refused. Mirror
   // of the CLI's plan-mode note so both hosts behave identically.
-  const permissionMode = configuration.get<string>('agent.permissionMode', 'ask') ?? 'ask';
+  const permissionMode = effectivePermissionMode(configuration).mode;
   if (permissionMode === 'plan') {
     const note = [
       '## Plan mode is ON (read-only)',

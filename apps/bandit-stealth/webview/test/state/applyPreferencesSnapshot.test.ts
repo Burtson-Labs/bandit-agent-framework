@@ -9,6 +9,7 @@ const makeDeps = () => ({
   setCreateBranchBeforeRun: vi.fn(),
   setAutoApproveEdits: vi.fn(),
   setPermissionMode: vi.fn(),
+  setPermissionMaxMode: vi.fn(),
   setAutoContextEnabled: vi.fn(),
   setDeveloperMode: vi.fn(),
   setSkipValidationInDev: vi.fn()
@@ -79,15 +80,24 @@ describe("applyPreferencesSnapshot", () => {
     expect(deps.setAutoApproveEdits).toHaveBeenCalledWith(false);
   });
 
-  it("permissionMode mirrors the snapshot and defaults to 'ask' when omitted", () => {
+  it("permissionMode mirrors the snapshot and defaults to 'auto' (the product default since 2026-12-18) when omitted", () => {
     const deps = makeDeps();
     applyPreferencesSnapshot(baseState, deps);
-    expect(deps.setPermissionMode).toHaveBeenCalledWith("ask");
+    expect(deps.setPermissionMode).toHaveBeenCalledWith("auto");
 
     applyPreferencesSnapshot({ ...baseState, permissionMode: "plan" }, deps);
     expect(deps.setPermissionMode).toHaveBeenLastCalledWith("plan");
 
     applyPreferencesSnapshot({ ...baseState, permissionMode: "auto" }, deps);
     expect(deps.setPermissionMode).toHaveBeenLastCalledWith("auto");
+  });
+
+  it("permissionMaxMode mirrors the managed ceiling, undefined when there is none", () => {
+    const deps = makeDeps();
+    applyPreferencesSnapshot(baseState, deps);
+    expect(deps.setPermissionMaxMode).toHaveBeenCalledWith(undefined);
+
+    applyPreferencesSnapshot({ ...baseState, permissionMaxMode: "ask" }, deps);
+    expect(deps.setPermissionMaxMode).toHaveBeenLastCalledWith("ask");
   });
 });

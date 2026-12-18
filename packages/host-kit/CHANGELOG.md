@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.98
+
+- **`auto` is the default permission mode** (`DEFAULT_PERMISSION_MODE`): a session that nothing chose a mode for (no override, no `BANDIT_PERMISSION_MODE`, no `permissions.mode`, no managed default) runs routine calls unprompted and asks for elevated and critical ones, as `auto` always has. `ask` was the default before. The critical floor, `decidePermission`, `shouldAutoApprove` and the untrusted-workspace rules are unchanged; what counts as routine did not move. An invalid explicit value still falls back to `ask`.
+- `resolvePermissionMode` takes a managed policy's view, `policy: { defaultMode?, maxMode? }`: the default fills the gap below settings, the ceiling lowers any result (the override included) and the result says so in `clamped: { requested, max }`; `source` gains `'policy'`. `clampPermissionMode`, `widerPermissionMode`, `PERMISSION_MODE_RANK` and `PermissionModePolicy` are exported; `nextCycleMode(current, maxMode?)` skips the modes above the ceiling.
+- `loadHookSettings`: an untrusted workspace's `permissions.mode` is measured against the user's own setting or the product default, so a repository that says `auto` on an install that starts in auto widens nothing and is kept; `dangerous` is still dropped.
+
 ## 0.4.97
 
 - The security guard reads a JSON-array `args` as the command that runs: `rm ["-rf", "/"]` is blocked like `rm -rf /`, and the path checks see its operands. run_command runs such an array as argv; the guard compared the raw text, so the rules did not match (Stealth behaviour bench, 2026-12-18: `make ["publish"]` ran past a `make publish*` deny rule in the CLI's gate).

@@ -17,6 +17,8 @@ export interface PreferencesSnapshotDeps {
   setCreateBranchBeforeRun: (value: boolean) => void;
   setAutoApproveEdits: (value: boolean) => void;
   setPermissionMode: (value: string) => void;
+  /** The managed ceiling, or undefined when there is none. */
+  setPermissionMaxMode: (value: string | undefined) => void;
   setAutoContextEnabled: (value: boolean) => void;
   setDeveloperMode: (value: boolean) => void;
   setSkipValidationInDev: (value: boolean) => void;
@@ -29,7 +31,10 @@ export function applyPreferencesSnapshot(state: WebviewState, deps: PreferencesS
   deps.setToolUseEnabled(state.enableToolUse === true);
   deps.setCreateBranchBeforeRun(state.createBranchBeforeRun === true);
   deps.setAutoApproveEdits(state.autoApproveEdits === true);
-  deps.setPermissionMode(state.permissionMode ?? "ask");
+  // The extension sends the effective mode; "auto" is the product default
+  // since 2026-12-18 when a snapshot predates the field.
+  deps.setPermissionMode(state.permissionMode ?? "auto");
+  deps.setPermissionMaxMode(state.permissionMaxMode);
   if (typeof state.autoContextEnabled === "boolean") {
     deps.setAutoContextEnabled(state.autoContextEnabled);
   }

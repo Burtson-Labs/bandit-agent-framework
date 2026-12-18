@@ -1,6 +1,6 @@
 /**
  * Network tools in the extension's gate, with the real host-kit policy:
- * they ask in the default `ask` mode, the card names the exact destination,
+ * they ask in `ask` mode, the card names the exact destination,
  * and offline mode refuses them before any card or hook.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -16,7 +16,8 @@ const mode = vi.hoisted(() => ({ permission: 'ask', offline: false }));
 vi.mock('vscode', () => ({
   workspace: {
     getConfiguration: () => ({
-      get: <T>(key: string, d?: T) => (key === 'agent.permissionMode' ? (mode.permission as unknown as T) : d)
+      get: <T>(key: string, d?: T) => (key === 'agent.permissionMode' ? (mode.permission as unknown as T) : d),
+      inspect: (key: string) => (key === 'agent.permissionMode' ? { key, globalValue: mode.permission } : undefined)
     })
   }
 }));
@@ -27,6 +28,7 @@ vi.mock('../../src/helpers/offlineMode', () => ({
 
 import { AutoApprovalLedger, SessionPermissionStore, type HookSettings } from '@burtson-labs/host-kit';
 import { buildBeforeToolExecute, type BeforeToolExecuteDeps } from '../../src/agent/beforeToolExecute';
+import { setPermissionModePolicyReaderForTests } from '../../src/helpers/permissionModeResolver';
 import { redactRemoteUrl } from '../../src/agent/networkDestination';
 import type { PermissionGateService } from '../../src/provider/services/permissionGateService';
 
@@ -55,6 +57,8 @@ function setup(workspaceRoot = '/tmp/ws-none') {
 
 beforeEach(() => {
   mode.permission = 'ask';
+  // Never the real machine policy file.
+  setPermissionModePolicyReaderForTests(() => ({}));
   mode.offline = false;
 });
 

@@ -760,14 +760,14 @@
               "auto",
               "dangerous"
             ],
-            "default": "ask",
+            "default": "auto",
             "enumDescriptions": [
               "Read-only. Bandit reads, searches, and runs read-only shell (git diff, ls, grep), but every edit, write, mutating command, delete, and network-write is blocked \u2014 it presents a plan instead of acting.",
               "Every non-allowlisted tool call shows a permission card.",
-              "Routine work runs without a card: reading files, editing files inside the workspace, running builds and tests. Everything else still asks.",
+              "(Default) Routine work runs without a card: reading files, editing files inside the workspace, running builds and tests. Anything risky still asks.",
               "No permission cards at all, including for destructive calls. Intended for sandboxes and automation, not everyday use."
             ],
-            "markdownDescription": "How much Bandit may do without asking.\n\n- `plan` \u2014 **read-only**: reads, searches, and read-only shell run; every change is blocked until you leave plan mode. Bandit presents a plan.\n- `ask` \u2014 every non-allowlisted call shows a card (default).\n- `auto` \u2014 routine work runs unprompted; deletes, writes outside the workspace, force-push, global installs, credential files, and anything that sends data out **still ask every time**, even if a saved allow rule covers them.\n- `dangerous` \u2014 no cards at all. Sandboxes and automation only.\n\nThe status-bar item cycles ask \u2192 auto \u2192 plan (`dangerous` stays here in settings only)."
+            "markdownDescription": "How much Bandit may do without asking.\n\n- `plan` — **read-only**: reads, searches, and read-only shell run; every change is blocked until you leave plan mode. Bandit presents a plan.\n- `ask` — every non-allowlisted call shows a card.\n- `auto` (default) — routine runs, risky asks: reading, in-workspace edits, builds and tests run unprompted; deletes, writes outside the workspace, force-push, global installs, credential files, and anything that sends data out **still ask every time**, even if a saved allow rule covers them.\n- `dangerous` — no cards at all. Sandboxes and automation only.\n\nLeft unset, the mode comes from `permissions.mode` in the workspace `.bandit/settings.json`, then your organization’s managed policy, then `auto`. A managed policy (`agent.maxPermissionMode` / `agent.requireApproval`) can cap the mode; the status-bar item says where the mode came from and cycles ask → auto → plan, skipping modes above the cap (`dangerous` stays here in settings only)."
           }
         }
       },

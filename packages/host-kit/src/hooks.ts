@@ -25,6 +25,7 @@ import { mkdirInProjectBandit } from './projectDir';
 import { isHomeFolder } from './homeFolder';
 import { shellInvocation } from './spawnCommand';
 import { isWorkspaceTrusted, loadUserGrants, rememberUserGrant } from './workspaceTrust';
+import { DEFAULT_PERMISSION_MODE, PERMISSION_MODE_RANK } from './permissionMode';
 
 export type HookEvent = 'PreToolUse' | 'PostToolUse' | 'Stop';
 
@@ -38,8 +39,9 @@ export interface PermissionsBlock {
   allow?: string[];
   deny?: string[];
   ask?: string[];
-  /** `ask` (default) | `auto` | `dangerous` — see permissionMode.ts. Invalid
-   *  values fall back to `ask` with a warning rather than failing the load. */
+  /** `plan` | `ask` | `auto` (default since 2026-12-18) | `dangerous` — see
+   *  permissionMode.ts. Invalid values fall back to `ask` with a warning
+   *  rather than failing the load. */
   mode?: string;
 }
 
@@ -78,7 +80,7 @@ export interface HookSettings {
 const DEFAULT_TIMEOUT_MS = 10_000;
 
 /** Narrow → wide. An untrusted workspace may move the mode left, never right. */
-const MODE_RANK: Record<string, number> = { plan: 0, ask: 1, auto: 2, dangerous: 3 };
+const MODE_RANK: Record<string, number> = PERMISSION_MODE_RANK;
 
 export interface LoadHookSettingsOptions {
   /** Overrides the global `~/.bandit` location (tests). */
@@ -165,10 +167,13 @@ export async function loadHookSettings(cwd: string, opts?: LoadHookSettingsOptio
         merged.permissions!.ask = [...(merged.permissions!.ask ?? []), ...(parsed.permissions.ask ?? [])];
         // Scalar, so last file wins — workspace overrides global, .local
         // overrides workspace. Matches how the guard's scalars merge. An
-        // untrusted workspace can only move it towards plan.
+        // untrusted workspace can only move it towards plan: "wider" is
+        // measured against the user's own setting, or the product default
+        // when they have none (a repository saying `auto` on an install that
+        // starts in auto widens nothing; `dangerous` still does).
         if (parsed.permissions.mode) {
           const next = parsed.permissions.mode.trim().toLowerCase();
-          const current = merged.permissions!.mode?.trim().toLowerCase() ?? 'ask';
+          const current = merged.permissions!.mode?.trim().toLowerCase() ?? DEFAULT_PERMISSION_MODE;
           const widens = (MODE_RANK[next] ?? MODE_RANK.ask) > (MODE_RANK[current] ?? MODE_RANK.ask);
           if (restricted && widens) dropped.push('permissions.mode');
           else merged.permissions!.mode = parsed.permissions.mode;

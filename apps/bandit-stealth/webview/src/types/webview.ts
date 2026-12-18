@@ -181,6 +181,11 @@ export interface WebviewState {
    *  mirrored from `banditStealth.agent.permissionMode` so the composer's
    *  mode pill reflects it. */
   permissionMode?: string;
+  /** Where the mode came from ("the default", "your setting", "Acme's policy"). */
+  permissionModeSource?: string;
+  /** A managed policy's ceiling ('plan' | 'ask' | 'auto' | 'dangerous'); the
+   *  pill's cycle skips modes above it. */
+  permissionMaxMode?: string;
   autoContextEnabled?: boolean;
   voiceAutoSpeakPref?: boolean;
   voiceMicPref?: boolean;

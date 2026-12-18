@@ -218,6 +218,8 @@ export {
 } from './grantScope';
 export {
   resolvePermissionMode,
+  clampPermissionMode,
+  widerPermissionMode,
   shouldAutoApprove,
   decidePermission,
   isPermissionMode,
@@ -225,7 +227,10 @@ export {
   AutoApprovalLedger,
   PERMISSION_MODES,
   CYCLE_MODES,
+  DEFAULT_PERMISSION_MODE,
+  PERMISSION_MODE_RANK,
   type PermissionMode,
+  type PermissionModePolicy,
   type ResolvedMode,
   type ResolveModeInput,
   type AutoDecision,

@@ -42,6 +42,12 @@ function describePermissionMode(mode: string): { key: string; label: string; too
         label: "Auto",
         tooltip: "Auto mode: routine work runs without a card; destructive calls still ask. Click to cycle → plan."
       };
+    case "edits":
+      return {
+        key: "edits",
+        label: "Edits",
+        tooltip: "Edits mode: file edits run without a card; commands and anything risky still ask. Click to cycle."
+      };
     case "dangerous":
       return {
         key: "dangerous",

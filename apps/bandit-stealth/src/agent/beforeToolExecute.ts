@@ -13,7 +13,6 @@ import {
   classifyRisk,
   grantRuleFor,
   decidePermission,
-  resolvePermissionMode,
   isNetworkTool,
   offlineMessage,
   type AutoApprovalLedger,
@@ -26,6 +25,7 @@ import type { ConversationEntry } from '../services/conversationTypes';
 import { buildPermissionAskPreview } from './permissionAskPreview';
 import { describeNetworkDestination } from './networkDestination';
 import { extensionOfflineMode } from '../helpers/offlineMode';
+import { effectivePermissionMode } from '../helpers/permissionModeResolver';
 import { resolveGatewayOrigin } from '../helpers/endpoints';
 import type { TurnState } from './turnState';
 
@@ -308,19 +308,17 @@ export function buildBeforeToolExecute(deps: BeforeToolExecuteDeps): BeforeToolE
     // before this was centralized. Mode is read fresh each call so flipping the
     // setting mid-run applies to the next tool use.
     const risk = classifyRisk({ name, params }, { workspaceRoot });
-    // A remote-control turn is held to plan mode (read-only). The setting
-    // is machine-scoped, so a repository's .vscode/settings.json cannot
-    // supply it; the workspace .bandit/settings.json value is consulted only
-    // when the setting is unset, and host-kit already drops a widening value
-    // from an untrusted workspace.
+    // A remote-control turn is held to plan mode (read-only). Otherwise the
+    // shared resolver (helpers/permissionModeResolver): env > the user's own
+    // setting (machine-scoped, so a repository's .vscode/settings.json cannot
+    // supply it; the package default is not a choice) > the workspace
+    // .bandit/settings.json value (host-kit already drops a widening value
+    // from an untrusted workspace) > managed-policy default > auto, then the
+    // managed-policy ceiling.
     const mode = deps.isRemoteTurn?.()
       ? 'plan'
-      : resolvePermissionMode({
-        settingsMode: vscode.workspace
-          .getConfiguration('banditStealth')
-          .get<string>('agent.permissionMode', 'ask')
-          ?? hookSettings.permissions?.mode,
-        env: process.env
+      : effectivePermissionMode(vscode.workspace.getConfiguration('banditStealth'), {
+        workspaceSettingsMode: hookSettings.permissions?.mode
       }).mode;
     const outcome = decidePermission({ mode, risk, policyDecision });
     const scopeInput = { toolName: name, params, primary, primaryFull };
