@@ -58,6 +58,8 @@ export class TurnState {
   currentIterationStartLength = 0;
   ignoreIterationChunks = false;
   inReasoningFence = false;
+  /** Backtick count of the open bandit-reasoning fence (4 from this host, 3 from older ones). */
+  reasoningFenceTicks = 4;
 
   // Ring buffer for repeat-tool-call detection
   readonly recentToolCallDisplays: string[] = [];

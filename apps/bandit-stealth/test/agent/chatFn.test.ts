@@ -107,9 +107,9 @@ describe('buildChatFn — reasoning fence state machine', () => {
     // real content chunk emits the closer first, then the content
     // itself.
     expect(out).toEqual([
-      '\n```bandit-reasoning\ntok1',
+      '\n````bandit-reasoning\ntok1',
       'tok2',
-      '\n```\n',
+      '\n````\n',
       'real'
     ]);
     // Regression guard: there must be exactly ONE opening fence in the
@@ -138,16 +138,16 @@ describe('buildChatFn — reasoning fence state machine', () => {
     // The whitespace chunks yield through (they're emitted as content)
     // but they do NOT prepend a closer. Only the 'real' chunk does.
     expect(out).toEqual([
-      '\n```bandit-reasoning\ntok',
+      '\n````bandit-reasoning\ntok',
       '\n',
       '   ',
-      '\n```\n',
+      '\n````\n',
       'real'
     ]);
     // Regression guard: exactly one fence open and exactly one close.
     const joined = out.join('');
     expect((joined.match(/```bandit-reasoning/g) ?? []).length).toBe(1);
-    expect((joined.match(/\n```\n/g) ?? []).length).toBe(1);
+    expect((joined.match(/\n````\n/g) ?? []).length).toBe(1);
   });
 });
 
@@ -243,7 +243,7 @@ describe('buildChatFn — abort signal', () => {
     // setup: the fence is now open.
     const first = await iterator.next();
     expect(first.done).toBe(false);
-    expect(first.value).toBe('\n```bandit-reasoning\nmid-reasoning-token');
+    expect(first.value).toBe('\n````bandit-reasoning\nmid-reasoning-token');
 
     // Kick off the next chunk request, then abort mid-stream.
     const nextPromise = iterator.next();
@@ -256,7 +256,7 @@ describe('buildChatFn — abort signal', () => {
     // catch the abort error on the next next() call.
     const second = await nextPromise;
     expect(second.done).toBe(false);
-    expect(second.value).toBe('\n```\n');
+    expect(second.value).toBe('\n````\n');
 
     // Following next() rejects with USER_ABORT, terminating the
     // generator.

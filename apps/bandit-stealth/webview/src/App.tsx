@@ -687,9 +687,10 @@ export function App(): JSX.Element {
         // literal ```bandit-tl {"id":"check_task-mplyk9vc-...","glyph":"→",...}```
         // ahead of the properly-rendered check_task tool row, so
         // the same action appeared twice.
+        // Three or more backticks, closed by a line of at least as many
+        // (CommonMark), or running to the end when never closed.
         const text = raw
-          .replace(/```bandit-(?:tl|run|subagent)\b[\s\S]*?```/gi, '')
-          .replace(/```bandit-(?:tl|run|subagent)\b[\s\S]*$/i, '')
+          .replace(/(^|\n)(`{3,})bandit-(?:tl|run|subagent)\b[\s\S]*?(?:\n\2`*[ \t]*(?=\n|$)|$(?![\s\S]))/gi, '$1')
           .replace(/\n{3,}/g, '\n\n')
           .trim();
         if (!text) {return '';}

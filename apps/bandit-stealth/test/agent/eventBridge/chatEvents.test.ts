@@ -287,6 +287,36 @@ describe('handleChatEvent', () => {
     expect(state.inReasoningFence).toBe(false);
   });
 
+  it('a ``` line inside a four-backtick reasoning fence does not end it; the four-backtick closer does', async () => {
+    const entry = makeEntry('');
+    const state = new TurnState(entry);
+    state.currentIteration = 2;
+    state.iterationsWithToolCalls.add(1);
+    const deps = makeDeps(state);
+
+    await handleChatEvent('tool_loop:llm_chunk', { iteration: 2, chunk: '\n````bandit-reasoning\nI could run:\n' }, deps);
+    expect(state.inReasoningFence).toBe(true);
+    await handleChatEvent('tool_loop:llm_chunk', { iteration: 2, chunk: '```bash\nls\n```\n' }, deps);
+    // Still reasoning: the inner fence streams inline, not suppressed as preamble.
+    expect(state.inReasoningFence).toBe(true);
+    expect(entry.content).toContain('```bash\nls\n```');
+    await handleChatEvent('tool_loop:llm_chunk', { iteration: 2, chunk: '\n````\n' }, deps);
+    expect(state.inReasoningFence).toBe(false);
+  });
+
+  it('closes a four-backtick reasoning fence with four backticks when a tool_call follows', async () => {
+    const entry = makeEntry('');
+    const state = new TurnState(entry);
+    const deps = makeDeps(state);
+    await handleChatEvent('tool_loop:llm_chunk', {
+      iteration: 0,
+      chunk: '\n````bandit-reasoning\nPlan:\n```\ncode\n```\nnow act<tool_call>{"name":"ls"}'
+    }, deps);
+    expect(entry.content).toContain('```\ncode\n```');
+    expect(entry.content.trimEnd().endsWith('\n````')).toBe(true);
+    expect(state.inReasoningFence).toBe(false);
+  });
+
   it('llm_retry preserves attempt counters in trace + status message', async () => {
     const state = new TurnState(makeEntry());
     const deps = makeDeps(state);

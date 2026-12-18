@@ -32,4 +32,10 @@ describe('reasoning transcript cleanup', () => {
     );
     expect(result).toBe(`${REASONING}\n\nAll updated.`);
   });
+
+  it('dedupes four-backtick fences whose reasoning holds a literal ``` fence', () => {
+    const four = '````bandit-reasoning\nRun:\n```\nls\n```\nthen summarize.\n````';
+    expect(dedupeBanditReasoningFences(`${four}\n\n${four}\n\nDone.`)).toBe(`${four}\n\nDone.`);
+    expect(stripReasoningAlreadyInTranscript(`${four}\n\nDone.`, `trace\n\n${four}`)).toBe('Done.');
+  });
 });

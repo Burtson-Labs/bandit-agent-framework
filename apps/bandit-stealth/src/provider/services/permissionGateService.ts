@@ -18,6 +18,7 @@
  * to the choice-handling branch inside the tool loop, not to the
  * card-injection mechanic this service owns.
  */
+import { banditFence } from '@burtson-labs/agent-core';
 import * as vscode from 'vscode';
 import {
   buildPermissionCardPayload,
@@ -74,7 +75,7 @@ export class PermissionGateService {
     const payload = buildPermissionCardPayload(id, req);
 
     req.assistantEntry.content = stripLiveStatusMarkers(req.assistantEntry.content);
-    const marker = `\n\n\`\`\`bandit-permission\n${JSON.stringify(payload)}\n\`\`\`\n`;
+    const marker = `\n\n${banditFence('bandit-permission', JSON.stringify(payload))}\n`;
     req.assistantEntry.content += marker;
     req.assistantEntry.payload = req.assistantEntry.content;
     console.info(`[bandit] permission card injected: id=${id} tool=${req.tool} primary=${req.primary}`);

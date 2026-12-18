@@ -45,7 +45,7 @@ import { buildBeforeToolExecute } from '../agent/beforeToolExecute';
 import { dispatchAgentEnvironmentMessage } from '../agent/agentEnvironmentBridge';
 import { runOcrFallback } from '../agent/ocrFallback';
 import { RemoteSession } from '@burtson-labs/host-kit';
-import { buildSuggestionsPrompt, parseSuggestions, buildLessonPrompt, parseLesson } from '@burtson-labs/agent-core';
+import { banditFence, buildSuggestionsPrompt, parseSuggestions, buildLessonPrompt, parseLesson } from '@burtson-labs/agent-core';
 import { addLesson } from '@burtson-labs/host-kit';
 import { runLegacyDirectStream } from '../agent/legacyDirectStream';
 import { composeAgentSystemPrompt } from '../agent/agentSystemPrompt';
@@ -1977,7 +1977,7 @@ export class BanditStealthViewProvider implements vscode.WebviewViewProvider, vs
     // Render an in-flight card so the user sees the command is running.
     const renderCard = (out: string, isError: boolean) => {
       const payload = JSON.stringify({ runId, cmd, out, isError, truncated: false, totalLen: out.length });
-      const fence = `\n\n\`\`\`bandit-run\n${payload}\n\`\`\`\n`;
+      const fence = `\n\n${banditFence('bandit-run', payload)}\n`;
       const entry = createConversationEntry('assistant', fence, { payload: '' });
       this.conversation.push(entry);
       void this.updateConversation(this.conversation);

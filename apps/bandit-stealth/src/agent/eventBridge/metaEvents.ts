@@ -1,3 +1,4 @@
+import { findBanditFences } from '@burtson-labs/agent-core';
 import type { TurnLogger } from '@burtson-labs/host-kit';
 import type { TurnState } from '../turnState';
 
@@ -52,8 +53,12 @@ export function handleMetaEvent(type: string, payload: unknown, deps: MetaEventD
       // through the whole turn.
       const prefix = assistantEntry.content.slice(0, state.currentIterationStartLength);
       const segment = assistantEntry.content.slice(state.currentIterationStartLength);
-      const reasoning = segment.match(/```bandit-reasoning[\s\S]*?```/gi);
-      const keptReasoning = reasoning ? reasoning.join('\n\n') : '';
+      // Closed bandit-reasoning fences, three or four backticks (CommonMark
+      // closing, so a ``` inside the reasoning does not cut the card short).
+      const keptReasoning = findBanditFences(segment, ['bandit-reasoning'])
+        .filter((f) => f.closed)
+        .map((f) => segment.slice(f.start, f.end))
+        .join('\n\n');
       assistantEntry.content = keptReasoning
         ? `${prefix.replace(/\s*$/, '')}\n\n${keptReasoning}\n`
         : prefix;

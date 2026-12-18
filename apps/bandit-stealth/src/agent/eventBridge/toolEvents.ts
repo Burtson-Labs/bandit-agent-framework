@@ -1,3 +1,4 @@
+import { banditFence, closeOpenBanditFence } from '@burtson-labs/agent-core';
 import * as path from 'path';
 import { previewText, runHooks, type HookSettings, type TodoStore, type TurnLogger } from '@burtson-labs/host-kit';
 import type { StatusIndicatorController } from '../statusIndicators';
@@ -188,7 +189,7 @@ export function handleToolEvent(type: string, payload: unknown, deps: ToolEventD
     // stores the latest (and tool_result events come back in
     // submission order, so they pair up correctly).
     state.pendingTimelineIds.set(name, tlId);
-    const marker = `\n\n\`\`\`bandit-tl\n${tlPayload}\n\`\`\`\n`;
+    const marker = `\n\n${banditFence('bandit-tl', tlPayload)}\n`;
     state.recentToolCallDisplays.push(display);
     if (state.recentToolCallDisplays.length > TurnState.REPEAT_WINDOW * 2) {
       state.recentToolCallDisplays.splice(0, state.recentToolCallDisplays.length - TurnState.REPEAT_WINDOW);
@@ -206,14 +207,12 @@ export function handleToolEvent(type: string, payload: unknown, deps: ToolEventD
         ''
       );
       // Close any unclosed reasoning fence before the tool marker —
-      // appending a bandit-tl fence inside an open ```bandit-reasoning
+      // appending a bandit-tl fence inside an open bandit-reasoning
       // fence makes the renderer read the tl opener as the reasoning
-      // closer and dump the tl JSON as a raw code block.
-      const lastReasoningOpen = assistantEntry.content.lastIndexOf('```bandit-reasoning');
-      if (lastReasoningOpen !== -1
-        && !/\n\s*```/.test(assistantEntry.content.slice(lastReasoningOpen + '```bandit-reasoning'.length))) {
-        assistantEntry.content = assistantEntry.content.replace(/\s*$/, '') + '\n```\n';
-      }
+      // closer and dump the tl JSON as a raw code block. CommonMark
+      // reading, so a ``` the model wrote inside its thinking does not
+      // count as the close (agent-core banditFences).
+      assistantEntry.content = closeOpenBanditFence(assistantEntry.content, 'bandit-reasoning');
       assistantEntry.content += marker;
       assistantEntry.payload = assistantEntry.content;
       updateConversation();
@@ -284,15 +283,17 @@ export function handleToolEvent(type: string, payload: unknown, deps: ToolEventD
     if (tlId) {
       state.pendingTimelineIds.delete(name);
       const fenceRe = new RegExp(
-        '```bandit-tl\\n(\\{"id":"' + tlId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '"[^\\n]*\\})\\n```',
+        // Three or four backticks: rows written before the four-backtick
+        // switch still update in place.
+        '(`{3,4})bandit-tl\\n(\\{"id":"' + tlId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '"[^\\n]*\\})\\n\\1(?!`)',
         'g'
       );
-      assistantEntry.content = assistantEntry.content.replace(fenceRe, (_full: string, jsonStr: string) => {
+      assistantEntry.content = assistantEntry.content.replace(fenceRe, (_full: string, ticks: string, jsonStr: string) => {
         try {
           const row = JSON.parse(jsonStr);
           row.status = p?.isError ? 'error' : 'done';
           row.durationMs = duration;
-          return '```bandit-tl\n' + JSON.stringify(row) + '\n```';
+          return `${ticks}bandit-tl\n${JSON.stringify(row)}\n${ticks}`;
         } catch {
           return _full;
         }
@@ -326,7 +327,7 @@ export function handleToolEvent(type: string, payload: unknown, deps: ToolEventD
           tools: buf.tools,
           isError: Boolean(p?.isError)
         });
-        assistantEntry.content += `\n\n\`\`\`bandit-subagent\n${fence}\n\`\`\`\n`;
+        assistantEntry.content += `\n\n${banditFence('bandit-subagent', fence)}\n`;
         assistantEntry.payload = assistantEntry.content;
         state.subagentBuffers.delete(TurnState.SYNC_KEY);
         syncState();
@@ -351,7 +352,7 @@ export function handleToolEvent(type: string, payload: unknown, deps: ToolEventD
         truncated,
         totalLen: p?.outputLength ?? snippet.length
       });
-      assistantEntry.content += `\n\n\`\`\`bandit-run\n${payloadJson}\n\`\`\`\n`;
+      assistantEntry.content += `\n\n${banditFence('bandit-run', payloadJson)}\n`;
       assistantEntry.payload = assistantEntry.content;
       state.pendingRunCommand = null;
       syncState();

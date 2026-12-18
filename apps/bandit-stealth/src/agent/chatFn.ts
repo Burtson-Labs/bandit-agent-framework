@@ -1,4 +1,4 @@
-import type { ChatFn, ToolLoopMessage } from '@burtson-labs/agent-core';
+import { BANDIT_FENCE, openBanditFence, type ChatFn, type ToolLoopMessage } from '@burtson-labs/agent-core';
 import type {
   AIChatRequest,
   AIChatResponse,
@@ -176,7 +176,7 @@ export function buildChatFn(deps: ChatFnDeps): ChatFn {
     const closeReasoningFence = (): string => {
       if (!reasoningFenceOpen) {return '';}
       reasoningFenceOpen = false;
-      return '\n```\n';
+      return `\n${BANDIT_FENCE}\n`;
     };
     const stream = provider.chat(request);
     const iterator = stream[Symbol.asyncIterator]();
@@ -255,7 +255,9 @@ export function buildChatFn(deps: ChatFnDeps): ChatFn {
           if (firstThinkingMs === null) {firstThinkingMs = Date.now() - callStartedAt;}
           if (!reasoningFenceOpen) {
             reasoningFenceOpen = true;
-            yield `\n\`\`\`bandit-reasoning\n${reasoning}`;
+            // Four backticks (BANDIT_FENCE): a ``` the model writes in its
+            // thinking cannot close the block early.
+            yield `\n${openBanditFence('bandit-reasoning')}${reasoning}`;
           } else {
             yield reasoning;
           }
