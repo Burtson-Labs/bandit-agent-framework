@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.6.130
 
+- `bandit-*` fences are read the CommonMark way (tools/banditFences.ts, exported): a fence opens with 3+ backticks and closes only on a line of at least as many, so a block may hold a literal three-backtick code fence; hosts emit four backticks (`BANDIT_FENCE`). `findBanditFences`, `replaceBanditFences`, `stripBanditFenceBlocks`, `openBanditFence`, `banditFence`, `hasOpenBanditFence`, `closeOpenBanditFence`, `stripReasoningFences`. The tool-use loop, final-answer nudges and `stripReasoningChannels` use it; three-backtick blocks still read as before.
 - The post-edit type check's 30 s cap timer is cleared once `tsc` settles and unref'd, so a one-shot run that edited a `.ts` file exits right after its final answer instead of up to 30 s later (the Stealth benchmark measured ~32 s for a ~1 s scripted edit-then-answer task).
 
 ## 1.6.129
