@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The post-edit type check's 30 s cap timer is cleared once `tsc` settles and unref'd, so a one-shot run that edited a `.ts` file exits right after its final answer instead of up to 30 s later (the Stealth benchmark measured ~32 s for a ~1 s scripted edit-then-answer task).
+
 ## 1.6.129
 
 - `commandWrites(...).ops` (security/commandPaths.ts): every path operand of a file command with its role (read, write, delete), whether it reaches everything below it, and whether it is still a pattern. rm/unlink/rmdir/shred, mv (sources are deletes), cp/install (sources are reads; `-l`/`-s` sources are writes), ln (the link target is a write: a hard link is write access under another name), rsync (`--delete`, `src/`, `--remove-source-files`), find `-delete`/`-exec`, chmod/chown `-R`, git pathspecs. Destinations count as themselves and as `dest/<source name>` when they are folders (`cp -r evil/security .`); `-tDIR`, `-t DIR`, `--target-directory=DIR`, `-T` and `--` are parsed. Subshells, `{ }`, `if/then`, `!`, `timeout`, `xargs`, `$(...)`/backtick commands, `cd`/`env -C`/`git -C`, known variable assignments, `$HOME`/`$PWD` and brace lists are followed; unknown expansions become `**`.
