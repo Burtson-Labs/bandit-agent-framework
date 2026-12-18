@@ -2566,7 +2566,8 @@ export class ToolUseLoop {
         maxParallelTools,
         maxTotalTools,
         totalToolsExecuted,
-        emit
+        emit,
+        commandArgsDialect: this.ctx.commandArgsDialect
       });
       toolCalls = normalized.accepted;
       const droppedForegroundTaskCalls = normalized.droppedForegroundTaskCalls;

@@ -16,6 +16,7 @@
  */
 import type { ParsedToolCall } from '../tool-use-parser';
 import { maybeParseJsonArrayArgs, shellTokenize } from '../core-tools';
+import type { ShellArgsDialect } from '../tool-types';
 
 export interface ShellShapeRewrite {
   params: Record<string, string>;
@@ -83,8 +84,23 @@ function splitOn(tokens: string[], op: string): string[][] {
   return out;
 }
 
-/** Quote one argument so shellTokenize reads it back unchanged. */
-export function quoteArg(arg: string): string {
+/** Quote one argument so shellTokenize (in `dialect`) reads it back unchanged. */
+export function quoteArg(arg: string, dialect: ShellArgsDialect = 'posix'): string {
+  if (dialect === 'windows') {
+    // C-runtime quoting: backslashes are literal except in a run before a quote.
+    if (arg.length > 0 && !/[\s"]/.test(arg)) {return arg;}
+    let quoted = '"';
+    let backslashes = 0;
+    for (const ch of arg) {
+      if (ch === '\\') {
+        backslashes++;
+        continue;
+      }
+      quoted += ch === '"' ? '\\'.repeat(backslashes * 2 + 1) + '"' : '\\'.repeat(backslashes) + ch;
+      backslashes = 0;
+    }
+    return `${quoted}${'\\'.repeat(backslashes * 2)}"`;
+  }
   if (/^[A-Za-z0-9_\-.,/:=@%+~^*]+$/.test(arg)) {return arg;}
   return `'${arg.replace(/'/g, `'\\''`)}'`;
 }
@@ -93,7 +109,7 @@ export function quoteArg(arg: string): string {
  * The rewritten run_command params, or null when the call has no shell shape
  * this can express exactly.
  */
-export function rewriteShellShapedRunCommand(params: Record<string, string>): ShellShapeRewrite | null {
+export function rewriteShellShapedRunCommand(params: Record<string, string>, dialect: ShellArgsDialect = 'posix'): ShellShapeRewrite | null {
   const rawCmd = (params.cmd ?? '').trim();
   if (!rawCmd) {return null;}
   const argsString = params.args ?? '';
@@ -101,7 +117,7 @@ export function rewriteShellShapedRunCommand(params: Record<string, string>): Sh
   // argument: leave those to the refusal.
   if (maybeParseJsonArrayArgs(argsString)) {return null;}
   // Same split run_command does: the whole line may be in cmd.
-  let tokens = shellTokenize(argsString ? `${rawCmd} ${argsString}` : rawCmd);
+  let tokens = shellTokenize(argsString ? `${rawCmd} ${argsString}` : rawCmd, dialect);
   if (tokens.length === 0) {return null;}
   // shellTokenize strips quotes, so a quoted operator ("|" as a literal
   // argument) would look like a real one. A shell would not pipe there:
@@ -163,18 +179,19 @@ export function rewriteShellShapedRunCommand(params: Record<string, string>): Sh
   // A plain argument string (not a JSON array) so the permission card and the
   // audit log read like the command the model meant; shellTokenize reads it
   // back to exactly these tokens.
-  out.args = program.slice(1).map(quoteArg).join(' ');
+  out.args = program.slice(1).map((t) => quoteArg(t, dialect)).join(' ');
   return { params: out, changes };
 }
 
 /** Apply the rewrite to run_command calls in a batch; other calls pass through. */
 export function rewriteShellShapedCalls(
   calls: ReadonlyArray<ParsedToolCall>,
-  onRewrite?: (call: ParsedToolCall, rewrite: ShellShapeRewrite) => void
+  onRewrite?: (call: ParsedToolCall, rewrite: ShellShapeRewrite) => void,
+  dialect: ShellArgsDialect = 'posix'
 ): ParsedToolCall[] {
   return calls.map((call) => {
     if (call.name !== 'run_command') {return call;}
-    const rewrite = rewriteShellShapedRunCommand(call.params);
+    const rewrite = rewriteShellShapedRunCommand(call.params, dialect);
     if (!rewrite) {return call;}
     onRewrite?.(call, rewrite);
     return { ...call, params: rewrite.params };

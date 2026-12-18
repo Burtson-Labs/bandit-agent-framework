@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.96
+
+- Risk rules read a command's words with the platform's argv rules (`RiskContext.platform`, win32 = the C runtime's: backslashes literal except before a double quote, `'` an ordinary character), through agent-core 1.6.132 `tokenizeCommand(line, 'windows')`. Before, `type ~\.ssh\id_rsa` on Windows was read as `~.sshid_rsa` and missed the credential-path rule while the program received the real path. `commandOperandWords(params, platform?)`.
+
 ## 0.4.95
 
 - Remote control survives a half-dead inbox connection and a network cut (2026-12-17 remote-sessions follow-up). `HttpRunnerGateway` sends `x-bandit-runner-ack: 1` on the inbox and acknowledges each envelope the gateway tags with a `deliveryId` (`POST runner/tasks/{taskId}/ack`) as soon as it is read, before the consumer gets to it; a delivery the gateway has since handed elsewhere (409) is not run, a task delivered twice runs once, and an acknowledgement that cannot be sent after three tries leaves the task for the gateway to redeliver. An older gateway sends no `deliveryId` and nothing changes for it (`ackDeliveries: false` turns the header off too). `RemoteTask.deliveryId`, `RUNNER_ACK_HEADER`.

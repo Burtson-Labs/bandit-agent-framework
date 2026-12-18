@@ -55,9 +55,27 @@ export interface DeclaredToolRisk {
  * Host-provided execution environment for tools.
  * All paths passed to these methods are absolute.
  */
+/**
+ * How a run_command / watch_command `args` string is split into argv.
+ * `posix`: sh rules (backslash escapes, single and double quotes).
+ * `windows`: the C runtime's CommandLineToArgvW rules, which is what the
+ * program receives on Windows: backslashes are literal (`del docs\a.md`
+ * names `docs\a.md`) except in a run that precedes a double quote, double
+ * quotes group, a single quote is an ordinary character. A host picks the
+ * dialect of the platform it runs commands on so the permission checks and
+ * the executed command see the same tokens.
+ */
+export type ShellArgsDialect = 'posix' | 'windows';
+
 export interface ToolExecutionContext {
   /** Absolute path to the workspace/repo root. */
   workspaceRoot: string;
+  /**
+   * The dialect run_command / watch_command split their `args` string with
+   * (default `posix`). A Windows host sets `windows`; the CLI does so when
+   * it runs on win32.
+   */
+  commandArgsDialect?: ShellArgsDialect;
   /** Read the full text content of a file. */
   readFile(absolutePath: string): Promise<string>;
   /** Write (create or overwrite) a file. */
