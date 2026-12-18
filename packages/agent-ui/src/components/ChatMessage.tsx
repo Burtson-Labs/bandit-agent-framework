@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type JSX } from "react";
+import { splitPermissionSegments } from "../utils/permissionSegments.js";
 import {
   DocumentTextIcon,
   HandThumbDownIcon,
@@ -12,7 +13,7 @@ import {
 import clsx from "clsx";
 import type { ChatMessage, ChatMessageContextFile } from "../types/ui-schema.js";
 import { MarkdownMessage, renderMarkdownToHtml, type MarkdownRenderOptions } from "./MarkdownMessage.js";
-import { PermissionCard, type BanditPermissionPayload, type PermissionChoice } from "./PermissionCard.js";
+import { PermissionCard, type PermissionChoice } from "./PermissionCard.js";
 
 export interface ChatMessageProps extends MarkdownRenderOptions {
   message: ChatMessage;
@@ -49,43 +50,6 @@ export interface ChatMessageProps extends MarkdownRenderOptions {
    *  response is jarring, and the button reappears as soon as the stream
    *  closes. */
   streamingMessageId?: string | null;
-}
-
-// Matches the fenced markdown block the extension injects for permission
-// prompts: ```bandit-permission\n{...json...}\n```
-const PERMISSION_BLOCK_RE = /```bandit-permission\n([\s\S]*?)\n```/g;
-
-interface PermissionSegment { kind: "permission"; payload: BanditPermissionPayload }
-interface TextSegment { kind: "text"; text: string }
-type ContentSegment = PermissionSegment | TextSegment;
-
-/** Split content into an ordered list of markdown-text and permission-card
- * segments so we can render each in-line in the correct position. */
-function splitPermissionSegments(content: string): ContentSegment[] {
-  const segments: ContentSegment[] = [];
-  let cursor = 0;
-  PERMISSION_BLOCK_RE.lastIndex = 0;
-  let m: RegExpExecArray | null;
-  while ((m = PERMISSION_BLOCK_RE.exec(content)) !== null) {
-    if (m.index > cursor) {
-      segments.push({ kind: "text", text: content.slice(cursor, m.index) });
-    }
-    try {
-      const payload = JSON.parse(m[1]) as BanditPermissionPayload;
-      if (payload && payload.type === "bandit:permission" && typeof payload.id === "string") {
-        segments.push({ kind: "permission", payload });
-      } else {
-        segments.push({ kind: "text", text: m[0] });
-      }
-    } catch {
-      segments.push({ kind: "text", text: m[0] });
-    }
-    cursor = m.index + m[0].length;
-  }
-  if (cursor < content.length) {
-    segments.push({ kind: "text", text: content.slice(cursor) });
-  }
-  return segments.length ? segments : [{ kind: "text", text: content }];
 }
 
 export const ChatMessageBubble = ({
