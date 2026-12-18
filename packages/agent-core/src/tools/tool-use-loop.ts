@@ -33,6 +33,7 @@ import { claimedEditedFiles } from './loop/editClaims';
 import { parseRenameGoal, renameLeftoverHits, escapeRegExp } from './loop/renameLeftovers';
 import { detectFalseToolAbsence, buildToolAvailabilityNudge } from './toolAvailabilityDetector';
 import { isAuthRecoveryGuidance } from '../mcp/authFailure';
+import { findBanditFences, stripBanditFenceBlocks, stripReasoningFences } from './banditFences';
 import { answerAcknowledgesToolError } from './loop/toolErrorAcknowledged';
 import { parsePlanItems, openPlanItems, buildPlanCloseoutNudge, type PlanItem } from './loop/planCloseout';
 import { buildDeterministicStopSummary, isUsableStopReport, type StopLogEntry } from './loop/stopSummary';
@@ -430,11 +431,9 @@ export class ToolUseLoop {
       });
       emit('tool_loop:llm_response', { iteration, response: response.slice(0, 2000), responseLength: response.length, finalReport: true });
       const text = stripToolCallMarkup(
-        response
+        stripReasoningFences(response)
           .replace(/<think\b[\s\S]*?<\/think\s*>/gi, '')
           .replace(/<think\b[\s\S]*$/i, '')
-          .replace(/```bandit-reasoning\b[\s\S]*?```/gi, '')
-          .replace(/```bandit-reasoning\b[\s\S]*$/i, '')
       ).trim();
       emit('tool_loop:final_report', { iteration, chars: text.length });
       return text;
@@ -1441,9 +1440,9 @@ export class ToolUseLoop {
       // the response has NO real `<tool_call>` markup, so models
       // legitimately quoting a tool-log card in explanatory prose
       // don't false-positive.
-      const FAKE_BANDIT_TL_RE = /```bandit-(?:tl|run|subagent)\b[\s\S]*?```/gi;
-      const FAKE_BANDIT_TL_LOOSE_RE = /```bandit-(?:tl|run|subagent)\b[\s\S]*$/i;
-      const hasFakeBanditCard = FAKE_BANDIT_TL_RE.test(response) || FAKE_BANDIT_TL_LOOSE_RE.test(response);
+      // Three or four backticks, CommonMark closing (banditFences.ts).
+      const FAKE_CARD_KINDS = ['bandit-tl', 'bandit-run', 'bandit-subagent'];
+      const hasFakeBanditCard = findBanditFences(response, FAKE_CARD_KINDS).length > 0;
       const hasRealToolCall = /<tool_call\b/i.test(response);
       if (!hitLimit && hasFakeBanditCard && !hasRealToolCall && fakeToolResultRetries < FAKE_TOOL_RESULT_CAP) {
         fakeToolResultRetries++;
@@ -1452,10 +1451,7 @@ export class ToolUseLoop {
           preview: response.slice(0, 200),
           shape: 'bandit-tl'
         });
-        const scrubbed = response
-          .replace(/```bandit-(?:tl|run|subagent)\b[\s\S]*?```/gi, '')
-          .replace(/```bandit-(?:tl|run|subagent)\b[\s\S]*$/i, '')
-          .trim();
+        const scrubbed = stripBanditFenceBlocks(response, FAKE_CARD_KINDS).trim();
         messages.push({ role: 'assistant', content: scrubbed });
         messages.push({
           role: 'user',
@@ -1964,11 +1960,9 @@ export class ToolUseLoop {
         // way, and the unclosed-fence cleanup would then wipe the entire
         // rest of the answer.
         const finalResponse = stripToolCallMarkup(
-          response
+          stripReasoningFences(response)
             .replace(/<think\b[\s\S]*?<\/think\s*>/gi, '')
             .replace(/<think\b[\s\S]*$/i, '')
-            .replace(/```bandit-reasoning\b[\s\S]*?```/gi, '')
-            .replace(/```bandit-reasoning\b[\s\S]*$/i, '')
         ).trim();
 
         // False-completion detector. Small models regularly end a turn
@@ -2330,11 +2324,11 @@ export class ToolUseLoop {
           // fallback stays readable.
           const reasoningMatch =
             response.match(/<think\b[\s\S]*?<\/think\s*>/gi)?.pop() ??
-            response.match(/```bandit-reasoning\b[\s\S]*?```/gi)?.pop() ??
+            findBanditFences(response, ['bandit-reasoning']).pop()?.body ??
             response;
           const reasoningText = reasoningMatch
             .replace(/<\/?think[^>]*>/gi, '')
-            .replace(/```bandit-reasoning\s*\n?|```/g, '')
+            .replace(/`{3,}bandit-reasoning\s*\n?|`{3,}/g, '')
             .trim();
           const sentences = reasoningText.match(/[^.!?]+[.!?]/g) ?? [reasoningText];
           const tail = sentences.slice(-2).join(' ').trim().slice(-280);

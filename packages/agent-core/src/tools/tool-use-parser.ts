@@ -10,6 +10,7 @@
  */
 
 import { redactSecretsString } from '../security/secretPatterns';
+import { stripReasoningFences } from './banditFences';
 
 export interface ParsedToolCall {
   name: string;
@@ -760,11 +761,11 @@ export function stripToolMarkup(text: string): string {
  * are needed") and false-positives every prose detector otherwise.
  */
 export function stripReasoningChannels(text: string): string {
-  return text
+  // bandit-reasoning: three or four backticks, CommonMark closing, so a ```
+  // inside the thinking does not end the block early (banditFences.ts).
+  return stripReasoningFences(text)
     .replace(/<think\b[\s\S]*?<\/think\s*>/gi, '')
-    .replace(/<think\b[\s\S]*$/i, '')
-    .replace(/```bandit-reasoning\b[\s\S]*?```/gi, '')
-    .replace(/```bandit-reasoning\b[\s\S]*$/i, '');
+    .replace(/<think\b[\s\S]*$/i, '');
 }
 
 /**

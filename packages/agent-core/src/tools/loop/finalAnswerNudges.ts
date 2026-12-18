@@ -42,6 +42,7 @@
  */
 import type { ToolLoopMessage } from '../tool-types';
 import { AUTOMATED_NUDGE_PREFIX } from '../tool-use-parser';
+import { stripReasoningFences } from '../banditFences';
 
 export type NudgeEmit = (type: string, payload?: unknown) => void;
 
@@ -93,10 +94,8 @@ const NARRATE_PROGRESS_RE = new RegExp(
   ")"
 );
 
-function stripReasoningFences(text: string): string {
-  return text
-    .replace(/```bandit-reasoning\b[\s\S]*?```/gi, '')
-    .replace(/```bandit-reasoning\b[\s\S]*$/i, '')
+function stripHiddenReasoning(text: string): string {
+  return stripReasoningFences(text)
     .replace(/<think\b[\s\S]*?<\/think\s*>/gi, '')
     .replace(/<think\b[\s\S]*$/i, '')
     .trim();
@@ -126,7 +125,7 @@ const BACKGROUND_HANDOFF_RES: RegExp[] = [
 
 export function looksLikeBackgroundHandoff(text: string): boolean {
   if (!text) {return false;}
-  const visible = stripReasoningFences(text);
+  const visible = stripHiddenReasoning(text);
   if (!visible) {return false;}
   const sentences = visible.match(/[^.!?]+(?:[.!?]+|$)/g) ?? [visible];
   const tail = sentences.slice(-2).join(' ');
@@ -140,7 +139,7 @@ export function tryAnnounceIntentNudge(args: AnnounceIntentNudgeArgs): NudgeResu
   // job is a correct yield, not a stall (2026-11-29 overnight session).
   if (args.awaitingBackgroundWork) {return { fired: false };}
 
-  const visible = stripReasoningFences(finalResponse);
+  const visible = stripHiddenReasoning(finalResponse);
   // Cap visible length so legitimate wrap-ups (a model writing a
   // multi-paragraph summary that happens to start with "Let me
   // explain …") aren't caught. The failure mode is a SHORT
@@ -194,7 +193,7 @@ export function tryAskUserNudge(args: AskUserNudgeArgs): NudgeResult {
   const { finalResponse, iteration, emit, askUserAvailable, autonomous } = args;
   if (!askUserAvailable || !finalResponse) {return { fired: false };}
 
-  const visibleQ = stripReasoningFences(finalResponse);
+  const visibleQ = stripHiddenReasoning(finalResponse);
   if (!visibleQ) {return { fired: false };}
 
   if (!/\?\s*$/.test(visibleQ)) {return { fired: false };}
