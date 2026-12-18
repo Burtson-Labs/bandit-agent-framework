@@ -67,6 +67,26 @@ export function findBanditFences(text: string, kinds?: readonly string[]): Bandi
 }
 
 /**
+ * Replace each bandit-* fence (all kinds, or only `kinds`) with what `fn`
+ * returns for it; `raw` is the fence's full text, opener to closing line.
+ */
+export function replaceBanditFences(
+  text: string,
+  kinds: readonly string[] | undefined,
+  fn: (fence: BanditFence, raw: string) => string,
+): string {
+  const fences = findBanditFences(text, kinds);
+  if (fences.length === 0) return text;
+  let out = '';
+  let at = 0;
+  for (const f of fences) {
+    out += text.slice(at, f.start) + fn(f, text.slice(f.start, f.end));
+    at = f.end;
+  }
+  return out + text.slice(at);
+}
+
+/**
  * Remove bandit-* fences (all kinds, or only `kinds`), replacing each with
  * `replacement`. Closed or not, a fence is removed whole.
  */
@@ -75,15 +95,7 @@ export function stripBanditFenceBlocks(
   kinds?: readonly string[],
   replacement = '',
 ): string {
-  const fences = findBanditFences(text, kinds);
-  if (fences.length === 0) return text;
-  let out = '';
-  let at = 0;
-  for (const f of fences) {
-    out += text.slice(at, f.start) + replacement;
-    at = f.end;
-  }
-  return out + text.slice(at);
+  return replaceBanditFences(text, kinds, () => replacement);
 }
 
 /**
@@ -111,6 +123,19 @@ export function hasOpenBanditFence(text: string, kind: string): boolean {
   const fences = findBanditFences(text, [kind]);
   const last = fences[fences.length - 1];
   return !!last && !last.closed;
+}
+
+/**
+ * If the last `kind` fence in `text` is still open, close it with a line of
+ * the opener's own backtick count (trailing whitespace trimmed first);
+ * otherwise return `text` unchanged. Streaming hosts call this before they
+ * append a card, so the card does not land inside an open reasoning block.
+ */
+export function closeOpenBanditFence(text: string, kind: string): string {
+  const fences = findBanditFences(text, [kind]);
+  const last = fences[fences.length - 1];
+  if (!last || last.closed) return text;
+  return `${text.replace(/\s*$/, '')}\n${'`'.repeat(last.ticks)}\n`;
 }
 
 /** Remove ```bandit-reasoning fences (three or more backticks, closed or not). */
