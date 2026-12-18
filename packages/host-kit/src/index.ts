@@ -121,7 +121,8 @@ export {
   type RunnerEvent,
   type RunnerGateway
 } from './runner/contract';
-export { HttpRunnerGateway, type HttpGatewayOptions } from './runner/httpGateway';
+export { HttpRunnerGateway, RUNNER_ACK_HEADER, type HttpGatewayOptions } from './runner/httpGateway';
+export { MirrorOutbox, type MirrorOutboxOptions, type OutboxOutcome } from './runner/outbox';
 export { RemoteSession, type RemoteSessionOptions } from './runner/remoteSession';
 export {
   loadMcpServersConfig,

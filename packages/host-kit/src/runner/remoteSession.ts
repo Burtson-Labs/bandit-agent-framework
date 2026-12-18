@@ -16,6 +16,7 @@
  * default), enforced by the same host-kit boundary.
  */
 import { HttpRunnerGateway } from './httpGateway';
+import { MirrorOutbox } from './outbox';
 import type { RemoteRunMode } from './contract';
 
 export interface RemoteSessionOptions {
@@ -36,6 +37,10 @@ export interface RemoteSessionOptions {
   onRemoteTurn: (prompt: string) => void;
   /** Runner plumbing logs (not conversation). */
   onStatus?: (message: string) => void;
+  /** Most mirror events kept waiting during an outage (default 500). */
+  maxQueued?: number;
+  /** Wait between retries; injectable for tests. */
+  delay?: (ms: number) => Promise<void>;
 }
 
 export class RemoteSession {
@@ -44,6 +49,10 @@ export class RemoteSession {
   private readonly controller = new AbortController();
   private inboxLoop: Promise<void> | null = null;
   private readonly fetchImpl: typeof fetch;
+  // Mirror posts leave in order and survive an outage (bounded, retried,
+  // tagged with a clientEventId the gateway deduplicates on). Before, each
+  // post was one fire-and-forget fetch and a network cut lost that window.
+  private readonly outbox: MirrorOutbox;
 
   constructor(private readonly opts: RemoteSessionOptions, fetchImpl?: typeof fetch) {
     this.fetchImpl = fetchImpl ?? fetch;
@@ -52,7 +61,25 @@ export class RemoteSession {
       token: opts.token,
       deviceId: opts.deviceId,
       deviceLabel: opts.deviceLabel,
-      fetchImpl: this.fetchImpl
+      fetchImpl: this.fetchImpl,
+      onStatus: opts.onStatus,
+      delay: opts.delay
+    });
+    this.outbox = new MirrorOutbox({
+      send: async (event) => {
+        const res = await this.fetchImpl(
+          `${this.opts.gatewayBase}/api/stealth/tasks/${encodeURIComponent(String(event.taskId ?? ''))}/events`,
+          {
+            method: 'POST',
+            headers: { authorization: `Bearer ${this.opts.token}`, 'content-type': 'application/json' },
+            body: JSON.stringify(event)
+          }
+        );
+        return { status: res.status };
+      },
+      maxQueued: opts.maxQueued,
+      delay: opts.delay,
+      onStatus: opts.onStatus
     });
   }
 
@@ -79,7 +106,7 @@ export class RemoteSession {
       throw new Error(`register session failed: HTTP ${res.status}`);
     }
     const body = (await res.json()) as { sessionId?: string };
-    if (!body.sessionId) throw new Error('register session: no sessionId returned');
+    if (!body.sessionId) {throw new Error('register session: no sessionId returned');}
     this.sessionId = body.sessionId;
     this.inboxLoop = this.consumeInbox();
     return this.continueUrl;
@@ -119,27 +146,22 @@ export class RemoteSession {
     await this.post({ type: 'assistant.delta', text: response });
   }
 
+  /** Resolves once the event was posted or given up (the outbox reports drops through onStatus). */
   private async post(event: Record<string, unknown>): Promise<void> {
-    if (!this.sessionId) return;
-    try {
-      const res = await this.fetchImpl(
-        `${this.opts.gatewayBase}/api/stealth/tasks/${encodeURIComponent(this.sessionId)}/events`,
-        {
-          method: 'POST',
-          headers: { authorization: `Bearer ${this.opts.token}`, 'content-type': 'application/json' },
-          body: JSON.stringify({ ...event, taskId: this.sessionId })
-        }
-      );
-      if (!res.ok) this.opts.onStatus?.(`mirror ${event.type} failed: HTTP ${res.status}`);
-    } catch (err) {
-      this.opts.onStatus?.(`mirror ${event.type} failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    if (!this.sessionId) {return;}
+    await this.outbox.enqueue({ ...event, taskId: this.sessionId });
+  }
+
+  /** Resolves when every queued mirror event has been posted or dropped. */
+  flush(): Promise<void> {
+    return this.outbox.flush();
   }
 
   stop(): void {
     const id = this.sessionId;
     this.controller.abort();
     this.sessionId = null;
+    this.outbox.dispose();
     // Tell the gateway, best-effort — without this every /remote off (and
     // every closed terminal) left a zombie 'live' session in listings and
     // a continue link that only fails on first send.

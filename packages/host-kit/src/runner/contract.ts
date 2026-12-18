@@ -44,6 +44,10 @@ export interface RemoteTask {
    *  runs it in that session's ongoing conversation and mirrors to the session
    *  id, rather than as an isolated one-shot task. */
   sessionId?: string;
+  /** Set by a gateway that requeues unacknowledged deliveries, for a runner
+   *  that declared `x-bandit-runner-ack: 1`: the id this delivery is
+   *  acknowledged with. Absent from an older gateway. */
+  deliveryId?: string;
 }
 
 /**
