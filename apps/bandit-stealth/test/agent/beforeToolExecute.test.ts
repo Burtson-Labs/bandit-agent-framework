@@ -17,7 +17,8 @@ import { TurnState } from '../../src/agent/turnState';
 
 const vscodeMock = vi.hoisted(() => ({
   autoApproveEdits: false as boolean,
-  permissionMode: 'ask' as string
+  // undefined = the user never set banditStealth.agent.permissionMode.
+  permissionMode: 'ask' as string | undefined
 }));
 
 vi.mock('vscode', () => ({
@@ -25,9 +26,12 @@ vi.mock('vscode', () => ({
     getConfiguration: () => ({
       get: <T>(key: string, defaultValue?: T) => {
         if (key === 'agent.autoApproveEdits') return vscodeMock.autoApproveEdits as unknown as T;
-        if (key === 'agent.permissionMode') return vscodeMock.permissionMode as unknown as T;
+        if (key === 'agent.permissionMode') return (vscodeMock.permissionMode ?? defaultValue) as unknown as T;
         return defaultValue;
-      }
+      },
+      // The resolver reads only what the user set (permissionModeResolver).
+      inspect: (key: string) =>
+        key === 'agent.permissionMode' ? { key, globalValue: vscodeMock.permissionMode } : undefined
     })
   }
 }));
@@ -64,6 +68,8 @@ vi.mock('@burtson-labs/host-kit', async (importOriginal) => {
 
 import { SessionPermissionStore, AutoApprovalLedger, type HookSettings } from '@burtson-labs/host-kit';
 import { buildBeforeToolExecute, securityGuardWithDefault, type BeforeToolExecuteDeps } from '../../src/agent/beforeToolExecute';
+import { setPermissionModePolicyReaderForTests } from '../../src/helpers/permissionModeResolver';
+import type { PermissionModePolicyView } from '../../src/helpers/permissionModePolicy';
 import type { PermissionGateService } from '../../src/provider/services/permissionGateService';
 
 interface FakeGate {
@@ -146,9 +152,14 @@ function makeDeps(overrides: Partial<BeforeToolExecuteDeps> = {}): BeforeToolExe
   };
 }
 
+let policyView: PermissionModePolicyView = {};
+
 beforeEach(() => {
   vscodeMock.autoApproveEdits = false;
   vscodeMock.permissionMode = 'ask';
+  // Never the real machine policy file (this Mac is enrolled in an org).
+  policyView = {};
+  setPermissionModePolicyReaderForTests(() => policyView);
   hostKitMock.runHooks.mockReset();
   hostKitMock.runHooks.mockResolvedValue([]);
   hostKitMock.evaluatePermission.mockReset();
@@ -507,5 +518,51 @@ describe('security guard: on by default, as in the CLI and the agent runner', ()
     expect(securityGuardWithDefault(undefined)).toEqual({ enabled: true });
     expect(securityGuardWithDefault({ blockCommands: ['x'] })).toEqual({ enabled: true, blockCommands: ['x'] });
     expect(securityGuardWithDefault({ enabled: false })).toEqual({ enabled: false });
+  });
+});
+
+/**
+ * Auto became the default on 2026-12-18. The gate goes through the shared
+ * resolver, so an unset setting, the workspace file and the managed policy
+ * all reach it.
+ */
+describe('permission mode resolution in the gate', () => {
+  it('an unset setting runs in auto: a routine call needs no card', async () => {
+    const gate = makeFakeGate();
+    vscodeMock.permissionMode = undefined;
+    hostKitMock.evaluatePermission.mockReturnValue('ask');
+    const deps = makeDeps({ permissionGate: gate.service });
+    const result = await buildBeforeToolExecute(deps)({ name: 'apply_edit', params: { path: 'src/a.ts' } });
+    expect(result).toEqual({ allow: true });
+    expect(gate.callCount()).toBe(0);
+  });
+
+  it('with the setting unset, .bandit/settings.json permissions.mode applies', async () => {
+    const gate = makeFakeGate();
+    vscodeMock.permissionMode = undefined;
+    hostKitMock.evaluatePermission.mockReturnValue('ask');
+    const deps = makeDeps({
+      permissionGate: gate.service,
+      hookSettings: { permissions: { allow: [], deny: [], ask: [], mode: 'ask' } } as unknown as HookSettings
+    });
+    const pending = buildBeforeToolExecute(deps)({ name: 'apply_edit', params: { path: 'src/a.ts' } });
+    await gate.waitForPending();
+    expect(gate.callCount()).toBe(1);
+    await gate.resolveNext('once');
+    await pending;
+  });
+
+  it("a managed ceiling of ask lowers the user's auto: the routine call shows a card", async () => {
+    const gate = makeFakeGate();
+    vscodeMock.permissionMode = 'auto';
+    policyView = { maxMode: 'ask', organization: 'Acme' };
+    setPermissionModePolicyReaderForTests(() => policyView);
+    hostKitMock.evaluatePermission.mockReturnValue('ask');
+    const deps = makeDeps({ permissionGate: gate.service });
+    const pending = buildBeforeToolExecute(deps)({ name: 'apply_edit', params: { path: 'src/a.ts' } });
+    await gate.waitForPending();
+    expect(gate.callCount()).toBe(1);
+    await gate.resolveNext('once');
+    await pending;
   });
 });

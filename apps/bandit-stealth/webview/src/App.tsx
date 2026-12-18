@@ -370,7 +370,8 @@ export function App(): JSX.Element {
   const [imageAttachments, setImageAttachments] = useState<string[]>([]);
   const [autoContextEnabled, setAutoContextEnabled] = useState(false);
   const [autoApproveEdits, setAutoApproveEdits] = useState(false);
-  const [permissionMode, setPermissionMode] = useState("ask");
+  const [permissionMode, setPermissionMode] = useState("auto");
+  const [permissionMaxMode, setPermissionMaxMode] = useState<string | undefined>(undefined);
   const [voiceMicEnabled, setVoiceMicEnabled] = useState(false);
   const [voiceAutoSpeakPref, setVoiceAutoSpeakPref] = useState(false);
   const [voiceMicPref, setVoiceMicPref] = useState(false);
@@ -1678,6 +1679,7 @@ export function App(): JSX.Element {
       setCreateBranchBeforeRun,
       setAutoApproveEdits,
       setPermissionMode,
+      setPermissionMaxMode,
       setAutoContextEnabled,
       setDeveloperMode,
       setSkipValidationInDev
@@ -2198,16 +2200,24 @@ export function App(): JSX.Element {
     // webview bundle would drag in its os/path top-level imports and blank
     // the page. The boundary itself stays enforced server-side; this only
     // rotates the setting, which the extension persists + validates.
-    const cycle = ["ask", "auto", "plan"];
+    // A managed policy's ceiling (permissionMaxMode) removes the modes above
+    // it, the same as host-kit nextCycleMode; the extension refuses them too.
+    const rank: Record<string, number> = { plan: 0, ask: 1, auto: 2, dangerous: 3 };
+    const ceiling = permissionMaxMode !== undefined ? rank[permissionMaxMode] : undefined;
+    const allowed = ["ask", "auto", "plan"].filter((m) => ceiling === undefined || rank[m] <= ceiling);
+    const cycle = allowed.length > 0 ? allowed : ["plan"];
     const idx = cycle.indexOf(permissionMode);
-    const next = cycle[(idx + 1) % cycle.length] ?? "ask";
+    const next = idx === -1 ? cycle[0] : cycle[(idx + 1) % cycle.length];
+    if (next === permissionMode) {
+      return;
+    }
     setPermissionMode(next); // optimistic; the state sync confirms it
     vscode.postMessage({
       type: "setConfig",
       key: "agent.permissionMode",
       value: next
     });
-  }, [permissionMode]);
+  }, [permissionMode, permissionMaxMode]);
 
   const handleSelectTheme = useCallback(
     (preference: ThemePreference) => {

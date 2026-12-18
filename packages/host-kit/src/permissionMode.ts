@@ -6,10 +6,21 @@
  *              command, delete, and network-write is DENIED — not queued for a
  *              prompt, denied outright — so the model presents a plan instead
  *              of acting. Leaving plan mode is the user's explicit approval.
- *   ask        (default) Every non-allowlisted call prompts. Today's behavior.
- *   auto       `routine` calls run unprompted; `elevated` and `critical` still
- *              prompt. This is the mode meant for "let it work while I watch."
+ *   ask        Every non-allowlisted call prompts. The default until 2026-12-18.
+ *   auto       (default) `routine` calls run unprompted; `elevated` and
+ *              `critical` still prompt (a host may put a reviewer in front of
+ *              the prompt). This is the mode meant for "let it work while I
+ *              watch", and since 2026-12-18 the mode a fresh install starts in.
  *   dangerous  Everything runs unprompted. For CI and sandboxes.
+ *
+ * The default moved from `ask` to `auto` because two weeks of approval prompts
+ * (143 of them) were mostly routine in-workspace work the person had asked
+ * for; the cards that mattered were pushes, deletes and credential reads, and
+ * those are the critical floor, which auto mode asks about exactly as `ask`
+ * does. The default applies only where nobody chose: a flag, an environment
+ * variable, a settings file or a managed policy that names a mode still wins,
+ * and a managed policy may also cap the mode (`maxMode`) so a device cannot be
+ * widened past what the organization allows.
  *
  * The floor: **`critical` never auto-approves in `auto` mode.** Deletes,
  * writes outside the workspace, force-push, global installs, credential paths
@@ -39,6 +50,46 @@ export type PermissionMode = 'plan' | 'ask' | 'auto' | 'dangerous';
 export const PERMISSION_MODES: readonly PermissionMode[] = ['plan', 'ask', 'auto', 'dangerous'] as const;
 
 /**
+ * The mode a session runs in when nothing chose one: no runtime override, no
+ * environment variable, no `permissions.mode` in a settings file and no
+ * managed-policy default. `auto` since 2026-12-18 (host-kit 0.4.98); `ask`
+ * before. Hosts show a one-time notice when a session starts in this default
+ * after the upgrade.
+ */
+export const DEFAULT_PERMISSION_MODE: PermissionMode = 'auto';
+
+/**
+ * Narrow → wide. The order every "stricter wins" comparison uses: an
+ * untrusted workspace may move the mode left, never right; a managed policy's
+ * `maxMode` is a point on this line that a request may not pass.
+ */
+export const PERMISSION_MODE_RANK: Readonly<Record<PermissionMode, number>> = {
+  plan: 0,
+  ask: 1,
+  auto: 2,
+  dangerous: 3
+};
+
+/** True when `a` lets Bandit do more without asking than `b` does. */
+export function widerPermissionMode(a: PermissionMode, b: PermissionMode): boolean {
+  return PERMISSION_MODE_RANK[a] > PERMISSION_MODE_RANK[b];
+}
+
+/**
+ * A managed policy's view of the mode (`agent.permissionMode` and
+ * `agent.maxPermissionMode` in the Stealth policy; `agent.requireApproval:
+ * true` is read by hosts as `maxMode: 'ask'`). Both are optional and
+ * independent: a `defaultMode` only fills the gap when nobody chose, a
+ * `maxMode` lowers whatever was chosen. Strings, not `PermissionMode`, so a
+ * host can pass what the policy file says and let an unknown value be ignored
+ * here rather than failing the whole policy for a key an old build did not know.
+ */
+export interface PermissionModePolicy {
+  defaultMode?: string;
+  maxMode?: string;
+}
+
+/**
  * The subset of modes the shift+tab UI rotates through, in cycle order.
  * `dangerous` is deliberately excluded — reaching a full bypass should require
  * typing an env var / settings value, not a keypress in a cycle.
@@ -48,12 +99,16 @@ export const CYCLE_MODES: readonly PermissionMode[] = ['ask', 'auto', 'plan'] as
 /**
  * The next mode when the user presses shift+tab. Rotates within CYCLE_MODES;
  * a current mode that isn't in the cycle (e.g. `dangerous`) lands back at the
- * cycle's start so the key always does something predictable.
+ * cycle's start so the key always does something predictable. With a managed
+ * `maxMode`, the modes above it are skipped, so the key never offers a mode
+ * the policy would lower again (a cycle of one mode returns that mode).
  */
-export function nextCycleMode(current: PermissionMode): PermissionMode {
-  const idx = CYCLE_MODES.indexOf(current);
-  if (idx === -1) return CYCLE_MODES[0];
-  return CYCLE_MODES[(idx + 1) % CYCLE_MODES.length];
+export function nextCycleMode(current: PermissionMode, maxMode?: PermissionMode): PermissionMode {
+  const allowed = maxMode ? CYCLE_MODES.filter((m) => !widerPermissionMode(m, maxMode)) : CYCLE_MODES;
+  const cycle = allowed.length > 0 ? allowed : (['plan'] as const);
+  const idx = cycle.indexOf(current);
+  if (idx === -1) return cycle[0];
+  return cycle[(idx + 1) % cycle.length];
 }
 
 export function isPermissionMode(value: unknown): value is PermissionMode {
@@ -67,19 +122,49 @@ export interface ResolveModeInput {
   override?: PermissionMode;
   /** Process env. Injectable for tests. */
   env?: Record<string, string | undefined>;
+  /**
+   * The managed policy's default and ceiling. The default is used only when
+   * override, env and settings are all silent; the ceiling lowers any result,
+   * the override included — an organization's limit is not something a
+   * keypress steps over. A host that settles policy in a watch mode (the CLI's
+   * `cli.mode: watch`) passes no `maxMode` and reads `wouldClamp` instead.
+   */
+  policy?: PermissionModePolicy;
 }
 
 export interface ResolvedMode {
   mode: PermissionMode;
-  /** Where the mode came from, for the status line and `/permissions`. */
-  source: 'override' | 'env' | 'settings' | 'default';
+  /**
+   * Where the mode came from, for the status line and `/permissions`.
+   * `policy` = the managed policy's default filled the gap; `default` = the
+   * product default. A clamp keeps the source of the request it lowered.
+   */
+  source: 'override' | 'env' | 'settings' | 'policy' | 'default';
   /** Set when a deprecated input was used; hosts print this once at startup. */
   deprecation?: string;
+  /**
+   * Set when the managed `maxMode` lowered the request: what was asked for
+   * and the ceiling it met. Hosts say so once ("the organization's policy
+   * allows at most ask"), so a lowered `--auto` is visible as policy, not as a
+   * broken flag.
+   */
+  clamped?: { requested: PermissionMode; max: PermissionMode };
+}
+
+/**
+ * The mode a `maxMode` ceiling would lower `mode` to, or null when it would
+ * not. For hosts that record a policy's effect before enforcing it.
+ */
+export function clampPermissionMode(mode: PermissionMode, maxMode: string | undefined): PermissionMode | null {
+  const max = maxMode?.trim().toLowerCase();
+  if (!max || !isPermissionMode(max)) return null;
+  return widerPermissionMode(mode, max) ? max : null;
 }
 
 /**
  * Resolve the effective mode. Precedence: runtime override > env > settings >
- * default.
+ * managed-policy default > product default (`DEFAULT_PERMISSION_MODE`), then
+ * the managed-policy ceiling over the result.
  *
  * `BANDIT_AUTO_APPROVE=1` predates this module and meant "skip the permission
  * policy entirely" — a full bypass. It keeps that meaning and maps to
@@ -88,8 +173,23 @@ export interface ResolvedMode {
  * existing CI job using it would start prompting for `elevated` calls, and a
  * non-interactive prompt denies, so pipelines would fail in a way that looks
  * like a Bandit bug rather than a config change.
+ *
+ * An invalid explicit value (a typo in the env or the settings file) falls
+ * back to `ask`, not to the product default: a broken attempt to choose is
+ * not a reason to run anything unprompted.
  */
 export function resolvePermissionMode(input: ResolveModeInput = {}): ResolvedMode {
+  const resolved = resolveRequestedMode(input);
+  const lowered = clampPermissionMode(resolved.mode, input.policy?.maxMode);
+  if (lowered === null) return resolved;
+  return {
+    ...resolved,
+    mode: lowered,
+    clamped: { requested: resolved.mode, max: lowered }
+  };
+}
+
+function resolveRequestedMode(input: ResolveModeInput): ResolvedMode {
   const env = input.env ?? process.env;
 
   if (input.override) {
@@ -119,7 +219,7 @@ export function resolvePermissionMode(input: ResolveModeInput = {}): ResolvedMod
       deprecation:
         'BANDIT_AUTO_APPROVE is deprecated and still means "approve everything". '
         + 'Use BANDIT_DANGEROUSLY_APPROVE_ALL=1 for that, or BANDIT_PERMISSION_MODE=auto '
-        + 'for the new auto mode, which keeps prompting for destructive calls.'
+        + 'for auto mode, which keeps prompting for destructive calls.'
     };
   }
 
@@ -135,7 +235,12 @@ export function resolvePermissionMode(input: ResolveModeInput = {}): ResolvedMod
     };
   }
 
-  return { mode: 'ask', source: 'default' };
+  const fromPolicy = input.policy?.defaultMode?.trim().toLowerCase();
+  if (fromPolicy && isPermissionMode(fromPolicy)) {
+    return { mode: fromPolicy, source: 'policy' };
+  }
+
+  return { mode: DEFAULT_PERMISSION_MODE, source: 'default' };
 }
 
 export interface AutoDecision {

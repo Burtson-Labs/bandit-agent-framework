@@ -322,8 +322,17 @@ describe('loadHookSettings — untrusted workspace', () => {
   it('lets an untrusted repo move the mode towards plan, never away from it', async () => {
     writeWorkspace('settings.json', { permissions: { mode: 'plan' } });
     expect((await load()).permissions?.mode).toBe('plan');
+    // "Wider" is measured against the product default (auto since
+    // 2026-12-18): a repo saying auto changes nothing and is kept; dangerous
+    // is wider than any default and dropped.
     writeWorkspace('settings.json', { permissions: { mode: 'auto' } });
+    expect((await load()).permissions?.mode).toBe('auto');
+    writeWorkspace('settings.json', { permissions: { mode: 'dangerous' } });
     expect((await load()).permissions?.mode).toBeUndefined();
+    // With the user's global file at ask, a repo's auto is wider and dropped.
+    writeGlobal({ permissions: { mode: 'ask' } });
+    writeWorkspace('settings.json', { permissions: { mode: 'auto' } });
+    expect((await load()).permissions?.mode).toBe('ask');
     // With the user's global file at auto, a repo may still say ask.
     writeGlobal({ permissions: { mode: 'auto' } });
     writeWorkspace('settings.json', { permissions: { mode: 'ask' } });

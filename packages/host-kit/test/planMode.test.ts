@@ -146,6 +146,19 @@ describe('shift+tab cycle', () => {
   it('a non-cycle mode (dangerous) lands back at the cycle start', () => {
     expect(nextCycleMode('dangerous')).toBe(CYCLE_MODES[0]);
   });
+
+  it('skips the modes a managed ceiling forbids', () => {
+    // max ask: ask ↔ plan only; auto is never offered.
+    expect(nextCycleMode('ask', 'ask')).toBe('plan');
+    expect(nextCycleMode('plan', 'ask')).toBe('ask');
+    expect(nextCycleMode('auto', 'ask')).toBe('ask');
+    // max plan: the key does nothing but stay in plan.
+    expect(nextCycleMode('plan', 'plan')).toBe('plan');
+    expect(nextCycleMode('ask', 'plan')).toBe('plan');
+    // max auto or dangerous: the full cycle.
+    expect(nextCycleMode('ask', 'auto')).toBe('auto');
+    expect(nextCycleMode('ask', 'dangerous')).toBe('auto');
+  });
 });
 
 describe('plan mode — resolution', () => {

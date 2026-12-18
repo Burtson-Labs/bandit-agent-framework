@@ -156,6 +156,10 @@ export interface WebviewState {
   /** Active agent permission mode, mirrored to the webview's composer mode
    *  pill. Keep in sync with the webview copy in webview/src/types/webview.ts. */
   permissionMode?: string;
+  /** Where the mode came from ("the default", "your setting", "Acme's policy"). */
+  permissionModeSource?: string;
+  /** A managed policy's ceiling; the pill offers no mode above it. */
+  permissionMaxMode?: string;
   autoContextEnabled?: boolean;
   ollamaStatus?: 'ready' | 'offline' | 'no-model' | 'unknown';
   ollamaModelMissing?: string;

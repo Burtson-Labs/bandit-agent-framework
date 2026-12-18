@@ -4,6 +4,11 @@ All notable changes to **Bandit Stealth** are listed here. Versions follow the e
 
 ## Unreleased
 
+- **Auto is the default permission mode.** Where you have not chosen a mode, Bandit now runs routine steps (reads, edits inside the workspace, builds and tests) without a card and still asks for anything risky: deletes, pushes, writes outside the workspace, credential files and network egress. A mode you set in `banditStealth.agent.permissionMode` is kept. Left unset, the mode now really falls back to `permissions.mode` in the workspace's `.bandit/settings.json` (the setting's own default used to hide it), then your organization's managed policy, then `auto`. A one-time notice after the upgrade offers Open Settings and Switch to Ask.
+- **Managed policy can set and cap the mode.** `agent.permissionMode` in the machine policy file sets the default, `agent.maxPermissionMode` caps it, and `agent.requireApproval: true` caps it at `ask`. The status-bar cycle and the composer pill skip modes above the cap, the extension refuses to save one, and a lowered mode is announced once ("Acme's policy allows at most ask"). A policy file that cannot be read or parsed caps the mode at `ask`.
+- **The status-bar chip says where the mode came from:** the default, your setting, the workspace file, or your organization's policy.
+- Turn telemetry, when enabled, records the effective permission mode on the turn span (`bandit.permission.mode`).
+
 - **Deleting a conversation deletes its turn logs too.** Its `.bandit/turns` transcripts and their checkpoints are removed and named in `.bandit/turns/.deleted.json`, so the Stealth IDE, which lists that folder as conversation history, stops showing a conversation deleted here. Turn logs now record the conversation id; logs written before this can't be matched and are left alone.
 
 ## 1.7.465

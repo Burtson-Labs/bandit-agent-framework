@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.133
+
+- `TelemetryExporter.startTurn(goal, model, attrs?)`: hosts may attach short categorical labels to the turn span (`'bandit.permission.mode'`: plan | ask | auto | dangerous), clipped to 64 characters and secret-redacted. A new `bandit.turn.count` sum metric (one point per turn, labelled with the model and those labels) lets a collector count turns per permission mode. Counts and labels only; no goal text in the metric.
+
 ## 1.6.132
 
 - `run_command` / `watch_command` split their `args` string with the host's dialect: `ToolExecutionContext.commandArgsDialect` (`posix`, the default and unchanged behaviour, or `windows`). `shellTokenize(input, dialect)`: the `windows` dialect follows the C runtime's argv rules — backslashes are literal except in a run before a double quote, double quotes group, `""` inside quotes is a literal quote, a single quote is an ordinary character — so on Windows `del docs\a.md` reaches cmd.exe as `docs\a.md` (it reached it as `docsa.md`, which can act on the wrong file). The shell-shape rewrite (`rewriteShellShapedRunCommand`, `rewriteShellShapedCalls`, `quoteArg`) takes the same dialect and quotes rewritten arguments the C-runtime way; the loop passes the context's dialect. `tokenizeCommand(line, dialect)` (security/commandPaths.ts) reads words the same way for hosts' risk rules. `ShellArgsDialect` exported.

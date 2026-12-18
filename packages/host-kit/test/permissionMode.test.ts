@@ -1,9 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import {
   resolvePermissionMode,
+  clampPermissionMode,
+  widerPermissionMode,
   shouldAutoApprove,
   decidePermission,
-  AutoApprovalLedger
+  AutoApprovalLedger,
+  DEFAULT_PERMISSION_MODE
 } from '../src/permissionMode';
 import { classifyRisk } from '../src/riskTiers';
 import { evaluatePermission, emptyPolicy, mergePolicies } from '../src/permissions';
@@ -16,17 +19,79 @@ const cmd = (line: string) => {
 };
 
 describe('resolvePermissionMode', () => {
-  it('defaults to ask', () => {
-    expect(resolvePermissionMode({ env: {} })).toMatchObject({ mode: 'ask', source: 'default' });
+  // The product default moved from ask to auto on 2026-12-18. Routine work
+  // runs; elevated and critical calls still ask (shouldAutoApprove below).
+  it('defaults to auto', () => {
+    expect(DEFAULT_PERMISSION_MODE).toBe('auto');
+    expect(resolvePermissionMode({ env: {} })).toMatchObject({ mode: 'auto', source: 'default' });
+    expect(resolvePermissionMode({ env: {} }).clamped).toBeUndefined();
   });
 
-  it('follows precedence: override > env > settings > default', () => {
+  it('follows precedence: override > env > settings > policy default > product default', () => {
     const env = { BANDIT_PERMISSION_MODE: 'dangerous' };
     expect(resolvePermissionMode({ env, override: 'auto' }).mode).toBe('auto');
     expect(resolvePermissionMode({ env }).mode).toBe('dangerous');
     expect(resolvePermissionMode({ env: {}, settingsMode: 'auto' })).toMatchObject({ mode: 'auto', source: 'settings' });
+    expect(resolvePermissionMode({ env: {}, settingsMode: 'ask' })).toMatchObject({ mode: 'ask', source: 'settings' });
+    expect(resolvePermissionMode({ env: {}, policy: { defaultMode: 'ask' } })).toMatchObject({ mode: 'ask', source: 'policy' });
+    // The person's own setting beats the organization's default.
+    expect(resolvePermissionMode({ env: {}, settingsMode: 'auto', policy: { defaultMode: 'ask' } })).toMatchObject({
+      mode: 'auto',
+      source: 'settings'
+    });
   });
 
+  it('a managed ceiling lowers every request, the override included, and says so', () => {
+    const policy = { maxMode: 'ask' };
+    expect(resolvePermissionMode({ env: {}, policy })).toMatchObject({
+      mode: 'ask',
+      source: 'default',
+      clamped: { requested: 'auto', max: 'ask' }
+    });
+    expect(resolvePermissionMode({ env: {}, override: 'auto', policy })).toMatchObject({
+      mode: 'ask',
+      source: 'override',
+      clamped: { requested: 'auto', max: 'ask' }
+    });
+    expect(resolvePermissionMode({ env: { BANDIT_PERMISSION_MODE: 'dangerous' }, policy })).toMatchObject({
+      mode: 'ask',
+      clamped: { requested: 'dangerous', max: 'ask' }
+    });
+    // Stricter than the ceiling: untouched, no clamp note.
+    expect(resolvePermissionMode({ env: {}, override: 'plan', policy })).toEqual({ mode: 'plan', source: 'override' });
+    expect(resolvePermissionMode({ env: {}, settingsMode: 'ask', policy }).clamped).toBeUndefined();
+    // A ceiling of dangerous forbids nothing; an unknown value is ignored.
+    expect(resolvePermissionMode({ env: {}, override: 'auto', policy: { maxMode: 'dangerous' } }).clamped).toBeUndefined();
+    expect(resolvePermissionMode({ env: {}, policy: { maxMode: 'yolo' } })).toEqual({ mode: 'auto', source: 'default' });
+  });
+
+  it('policy default and ceiling compose; an unknown policy default is ignored', () => {
+    expect(resolvePermissionMode({ env: {}, policy: { defaultMode: 'auto', maxMode: 'ask' } })).toMatchObject({
+      mode: 'ask',
+      source: 'policy',
+      clamped: { requested: 'auto', max: 'ask' }
+    });
+    expect(resolvePermissionMode({ env: {}, policy: { defaultMode: 'plan', maxMode: 'ask' } })).toEqual({ mode: 'plan', source: 'policy' });
+    expect(resolvePermissionMode({ env: {}, policy: { defaultMode: 'nope' } })).toEqual({ mode: 'auto', source: 'default' });
+    // dangerous is not a policy default: an organization cannot switch the
+    // floor off for every device by default.
+    expect(resolvePermissionMode({ env: {}, policy: { defaultMode: 'dangerous' } }).mode).toBe('dangerous');
+  });
+
+  it('clampPermissionMode reports what a ceiling would do without applying it', () => {
+    expect(clampPermissionMode('auto', 'ask')).toBe('ask');
+    expect(clampPermissionMode('dangerous', 'auto')).toBe('auto');
+    expect(clampPermissionMode('ask', 'ask')).toBeNull();
+    expect(clampPermissionMode('plan', 'ask')).toBeNull();
+    expect(clampPermissionMode('auto', undefined)).toBeNull();
+    expect(clampPermissionMode('auto', 'bogus')).toBeNull();
+    expect(widerPermissionMode('auto', 'ask')).toBe(true);
+    expect(widerPermissionMode('ask', 'auto')).toBe(false);
+    expect(widerPermissionMode('ask', 'ask')).toBe(false);
+  });
+
+  // Not the product default: a broken attempt to choose a mode is not a
+  // reason to run anything unprompted.
   it('falls back to ask on an invalid value rather than guessing', () => {
     const bad = resolvePermissionMode({ env: { BANDIT_PERMISSION_MODE: 'yolo' } });
     expect(bad.mode).toBe('ask');

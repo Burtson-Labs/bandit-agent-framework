@@ -86,7 +86,8 @@ describe('TelemetryExporter', () => {
     await runTurn(exp);
     const metrics = posts.find((p) => p.path === '/v1/metrics')!.body.resourceMetrics[0].scopeMetrics[0].metrics;
     const names = metrics.map((m: any) => m.name).sort();
-    expect(names).toEqual(['bandit.llm.tokens', 'bandit.llm.ttft', 'bandit.turn.duration']);
+    // bandit.turn.count (agent-core 1.6.133): one point per turn, labelled with the host's turn labels.
+    expect(names).toEqual(['bandit.llm.tokens', 'bandit.llm.ttft', 'bandit.turn.count', 'bandit.turn.duration']);
     const tokens = metrics.find((m: any) => m.name === 'bandit.llm.tokens');
     expect(tokens.sum.dataPoints[0].asInt).toBe('10'); // 40 chars / 4
     const ttft = metrics.find((m: any) => m.name === 'bandit.llm.ttft');

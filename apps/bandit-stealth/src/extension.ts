@@ -20,6 +20,7 @@ import {
   type AgentEvent
 } from '@burtson-labs/agent-core';
 import { createVscodeAdapter } from '@burtson-labs/agent-adapters-vscode';
+import { loadHookSettings } from '@burtson-labs/host-kit';
 import {
   queryModelsDevCapabilities,
   queryOllamaModelCapabilities,
@@ -40,6 +41,17 @@ import { migrateSettingSecrets } from './helpers/secretMigration';
 import { migrateBanditVoiceSetting } from './helpers/banditVoices';
 import { BanditStealthViewProvider } from './provider/BanditStealthViewProvider';
 import { isExtensionOffline } from './helpers/offlineMode';
+import {
+  PERMISSION_MODE_SETTING,
+  clampMessage,
+  clampNoticeOnce,
+  describePermissionModeSource,
+  effectivePermissionMode,
+  nextAllowedMode,
+  policyOwner,
+  rememberWorkspaceSettingsMode,
+  type EffectivePermissionMode
+} from './helpers/permissionModeResolver';
 
 // Re-export for command files and other consumers that import the class
 // by type from `./extension` — preserves the existing import surface.
@@ -47,35 +59,44 @@ export { BanditStealthViewProvider } from './provider/BanditStealthViewProvider'
 
 /**
  * Status-bar chrome for the active permission mode. Always shown so the current
- * boundary is visible at a glance; clicking the item cycles ask → auto → plan.
- * Plan reads as a read-only "eye", dangerous gets the error background as a
- * standing warning.
+ * boundary is visible at a glance; clicking the item cycles ask → auto → plan
+ * (skipping modes above a managed ceiling). Plan reads as a read-only "eye",
+ * dangerous gets the error background as a standing warning. The tooltip says
+ * where the mode came from (the default, your setting, a workspace file, an
+ * organization's policy) and when a policy lowered it.
  */
-function modeStatusChrome(mode: string): {
+function modeStatusChrome(eff: EffectivePermissionMode): {
   text: string;
   tooltip: string;
   color: vscode.ThemeColor | undefined;
   background: vscode.ThemeColor | undefined;
 } {
-  switch (mode) {
+  const next = nextAllowedMode(eff);
+  const footer = [
+    `From: ${describePermissionModeSource(eff)}`,
+    ...(clampMessage(eff) ? [`${clampMessage(eff)}.`] : []),
+    ...(eff.maxMode && !eff.clamped ? [`${policyOwner(eff)} policy allows at most ${eff.maxMode}.`] : []),
+    next === eff.mode ? 'The policy leaves no other mode to switch to.' : `Click to cycle → ${next}`
+  ].join('\n');
+  switch (eff.mode) {
     case 'plan':
       return {
         text: '$(eye) Plan',
-        tooltip: 'Bandit permission mode: PLAN (read-only)\nReads, searches, and read-only shell run; every edit, command, delete, and network-write is blocked — Bandit presents a plan.\nClick to cycle → ask',
+        tooltip: `Bandit permission mode: PLAN (read-only)\nReads, searches, and read-only shell run; every edit, command, delete, and network-write is blocked — Bandit presents a plan.\n${footer}`,
         color: new vscode.ThemeColor('charts.blue'),
         background: undefined
       };
     case 'auto':
       return {
         text: '$(zap) Auto',
-        tooltip: 'Bandit permission mode: AUTO\nRoutine work runs without a card; destructive calls still ask.\nClick to cycle → plan',
+        tooltip: `Bandit permission mode: AUTO\nRoutine work runs without a card; anything risky (deletes, pushes, writes outside the workspace, credentials) still asks.\n${footer}`,
         color: new vscode.ThemeColor('charts.green'),
         background: undefined
       };
     case 'dangerous':
       return {
         text: '$(alert) Danger',
-        tooltip: 'Bandit permission mode: DANGEROUS\nNo permission cards at all, including destructive calls. Set in settings; the click-cycle skips this.\nClick to cycle → auto',
+        tooltip: `Bandit permission mode: DANGEROUS\nNo permission cards at all, including destructive calls. Set in settings; the click-cycle skips this.\n${footer}`,
         color: undefined,
         background: new vscode.ThemeColor('statusBarItem.errorBackground')
       };
@@ -83,11 +104,40 @@ function modeStatusChrome(mode: string): {
     default:
       return {
         text: '$(shield) Ask',
-        tooltip: 'Bandit permission mode: ASK (default)\nEvery non-allowlisted call shows a permission card.\nClick to cycle → auto',
+        tooltip: `Bandit permission mode: ASK\nEvery non-allowlisted call shows a permission card.\n${footer}`,
         color: undefined,
         background: undefined
       };
   }
+}
+
+/**
+ * One notice after the upgrade that made auto the default: shown when this
+ * window starts in auto because nobody chose (the product default or an
+ * organization's policy default), never when the user picked a mode or a
+ * policy pins ask. Remembered in globalState so it shows once per install.
+ */
+const AUTO_DEFAULT_NOTICE_KEY = 'banditStealth.autoDefaultNoticeShown';
+
+function maybeShowAutoDefaultNotice(context: vscode.ExtensionContext, eff: EffectivePermissionMode): void {
+  if (eff.mode !== 'auto' || (eff.source !== 'default' && eff.source !== 'policy')) {return;}
+  if (context.globalState.get<boolean>(AUTO_DEFAULT_NOTICE_KEY)) {return;}
+  void context.globalState.update(AUTO_DEFAULT_NOTICE_KEY, true);
+  void vscode.window
+    .showInformationMessage(
+      'Bandit now runs routine steps automatically and asks for anything risky.',
+      'Open Settings',
+      'Switch to Ask'
+    )
+    .then(async (choice) => {
+      if (choice === 'Open Settings') {
+        await vscode.commands.executeCommand('workbench.action.openSettings', 'banditStealth.agent.permissionMode');
+      } else if (choice === 'Switch to Ask') {
+        await vscode.workspace
+          .getConfiguration('banditStealth')
+          .update(PERMISSION_MODE_SETTING, 'ask', vscode.ConfigurationTarget.Global);
+      }
+    });
 }
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -159,8 +209,12 @@ export function activate(context: vscode.ExtensionContext): void {
   const modeStatusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 99);
   modeStatusBarItem.command = 'banditStealth.cyclePermissionMode';
   function updateModeStatusBar(): void {
-    const mode = vscode.workspace.getConfiguration('banditStealth').get<string>('agent.permissionMode', 'ask') ?? 'ask';
-    const chip = modeStatusChrome(mode);
+    const eff = effectivePermissionMode(vscode.workspace.getConfiguration('banditStealth'));
+    const chip = modeStatusChrome(eff);
+    const lowered = clampNoticeOnce(eff);
+    if (lowered) {
+      void vscode.window.setStatusBarMessage(`Bandit · ${lowered}.`, 8000);
+    }
     modeStatusBarItem.text = chip.text;
     modeStatusBarItem.tooltip = chip.tooltip;
     modeStatusBarItem.color = chip.color;
@@ -208,6 +262,22 @@ export function activate(context: vscode.ExtensionContext): void {
   updateStatusBarText();
   statusBarItem.show();
   modeStatusBarItem.show();
+
+  // The chip's first paint has no .bandit/settings.json value yet (it loads
+  // asynchronously, trust-filtered by host-kit). Load it, repaint, and only
+  // then decide on the one-time auto-default notice, so a workspace that pins
+  // a mode never sees it.
+  {
+    const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    const settingsMode = root
+      ? loadHookSettings(root).then((s) => s.permissions?.mode).catch(() => undefined)
+      : Promise.resolve(undefined);
+    void settingsMode.then((mode) => {
+      rememberWorkspaceSettingsMode(mode);
+      updateModeStatusBar();
+      maybeShowAutoDefaultNotice(context, effectivePermissionMode(vscode.workspace.getConfiguration('banditStealth')));
+    });
+  }
 
   // On activation, auto-detect Ollama availability and model capabilities.
   // Shows a helpful status message so users know the agent is ready.

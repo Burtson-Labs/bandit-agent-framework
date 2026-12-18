@@ -496,7 +496,7 @@ BANDIT_PROVIDER=ollama BANDIT_MODEL=kimi-k2.7-code:cloud BANDIT_MAX_ITERATIONS=3
 | `BANDIT_AUTH_URL` | `https://auth.burtson.ai` | OIDC issuer / device-key auth API — point this at your own auth service when self-hosting |
 | `OLLAMA_URL` | `http://localhost:11434` | Ollama endpoint |
 | `BANDIT_MAX_ITERATIONS` | `20` | Tool-use loop cap |
-| `BANDIT_PERMISSION_MODE` | `ask` | `auto` runs routine calls unprompted (destructive ones still ask); `dangerous` disables every prompt |
+| `BANDIT_PERMISSION_MODE` | `auto` | `auto` (the default since host-kit 0.4.98) runs routine calls unprompted and asks for everything else, destructive calls always; `ask` prompts for every non-allowlisted call; `plan` is read-only; `dangerous` disables every prompt |
 | `BANDIT_DANGEROUSLY_APPROVE_ALL` | `0` | `1` to approve everything, with no destructive-action floor — CI and sandboxes |
 | `BANDIT_AUTO_APPROVE` | `0` | Deprecated alias for `BANDIT_DANGEROUSLY_APPROVE_ALL` |
 | `TAVILY_API_KEY` | — | Enables the `web_search` tool (free tier at tavily.com) |

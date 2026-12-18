@@ -38,6 +38,7 @@ import type { StealthAgentRuntime} from '../agent/agentRuntime';
 import { type IUndoManager } from '../agent/agentRuntime';
 import { buildTurnRunContext } from '../agent/toolLoopSetup';
 import { notifyUntrustedWorkspaceSettings } from '../helpers/workspaceTrust';
+import { describePermissionModeSource, effectivePermissionMode, rememberWorkspaceSettingsMode } from '../helpers/permissionModeResolver';
 import { composeFinalAssistantEntry, finalizeTurnAlways, finalizeTurnError, finalizeTurnSuccess } from '../agent/turnFinalize';
 import { TurnState } from '../agent/turnState';
 import { buildChatFn } from '../agent/chatFn';
@@ -2208,7 +2209,11 @@ export class BanditStealthViewProvider implements vscode.WebviewViewProvider, vs
       // App-level telemetry (opt-in, off by default). Re-resolved per turn so a
       // config edit applies without a reload; no-op when disabled.
       this.ensureTelemetry(apiKey);
-      this.telemetry?.startTurn(userGoal, model);
+      // Counts only: the effective permission mode rides on the turn span. A
+      // remote-control turn is held to plan by the gate.
+      this.telemetry?.startTurn(userGoal, model, {
+        'bandit.permission.mode': this.remoteTurnActive ? 'plan' : effectivePermissionMode(configuration).mode
+      });
 
       // Build the entire loop setup (tool registry, skills, turn log,
       // checkpoint store, memory, hooks, MCP tools) in one factory call
@@ -2241,6 +2246,8 @@ export class BanditStealthViewProvider implements vscode.WebviewViewProvider, vs
       // host-kit drops a repository's hooks, allow rules and a wider mode
       // until the folder is trusted; say so once per folder per window.
       notifyUntrustedWorkspaceSettings(workspaceRoot, hookSettings);
+      // Keep the chip and pill on this workspace's .bandit/settings.json mode.
+      rememberWorkspaceSettingsMode(hookSettings.permissions?.mode);
       // Mutable per-turn state for the tool-use loop's event bridge.
       // Owns every variable previously declared as a local `let` /
       // `const Map()` here so the event handlers can be extracted into
@@ -3797,7 +3804,14 @@ export class BanditStealthViewProvider implements vscode.WebviewViewProvider, vs
     state.enableToolUse = configuration.get<boolean>('enableToolUse', true) ?? true;
     state.createBranchBeforeRun = configuration.get<boolean>('agent.createBranchBeforeRun', false) ?? false;
     state.autoApproveEdits = configuration.get<boolean>('agent.autoApproveEdits', false) ?? false;
-    state.permissionMode = configuration.get<string>('agent.permissionMode', 'ask') ?? 'ask';
+    {
+      // Shared resolver: the user's choice, the workspace file, the managed
+      // policy's default and ceiling, else auto (helpers/permissionModeResolver).
+      const effMode = effectivePermissionMode(configuration);
+      state.permissionMode = effMode.mode;
+      state.permissionModeSource = describePermissionModeSource(effMode);
+      state.permissionMaxMode = effMode.maxMode;
+    }
     state.autoContextEnabled = configuration.get<boolean>('autoContextEnabled', false) ?? false;
     state.ollamaStatus = this.ollamaStatus;
     state.ollamaModelMissing = this.ollamaModelMissing;

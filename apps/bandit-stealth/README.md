@@ -144,11 +144,13 @@ Custom model behavior overrides use the same workspace file in both hosts: `.ban
 One shared permission engine gates every tool call in both hosts, and the active mode is **always on screen**: a colored chip on the CLI's input frame (and on the mid-turn composer while Bandit works), a status-bar item and composer pill in the editor.
 
 - **`plan` — read-only.** Bandit reads, searches, and runs read-only shell (`git diff`, `ls`, `grep`); every edit, write, state-changing command, delete, and network-write is refused, so it *presents a plan* instead of acting. Great for "tell me what you'd do first."
-- **`ask` (default).** Every non-allowlisted call prompts with a risk-tiered permission card.
-- **`auto`.** Routine work (reads, in-project edits, builds/tests) runs unprompted. **Destructive calls always ask** — deletes, writes outside the project, force-push, global installs, credential files, network egress. That floor is not configurable, on purpose.
+- **`ask`.** Every non-allowlisted call prompts with a risk-tiered permission card.
+- **`auto` (default since 2026-12-18).** Routine runs, risky asks: reads, in-project edits, builds and tests run unprompted. **Destructive calls always ask** — deletes, writes outside the project, force-push, global installs, credential files, network egress. That floor is not configurable, on purpose.
 - **`dangerous`** exists for CI/sandboxes only and cannot be enabled from chat — env var or settings file, deliberately.
 
 **shift+tab** cycles ask → auto → plan in the CLI; click the status-bar item or composer pill in the editor. `/permissions` shows the mode, session grants, and an audit of everything auto mode approved without asking.
+
+In the editor, `banditStealth.agent.permissionMode` wins when you have set it; left unset, the mode comes from `permissions.mode` in the workspace's `.bandit/settings.json`, then your organization's managed policy (`agent.permissionMode`), then `auto`. A managed policy can also cap the mode (`agent.maxPermissionMode`, or `agent.requireApproval: true` for at most `ask`); the cycle and the pill then skip the modes above the cap, and a broken policy file caps at `ask`. The status-bar tooltip says where the mode came from.
 
 ## Experimental previews
 
@@ -315,7 +317,7 @@ Same format and behavior as the [CLI](../bandit-cli/README.md#settings-file--hoo
 
 ### Network and offline mode
 
-- **Tools that contact another host ask first** in the default `ask` mode: `web_fetch`, `web_search`, `fetch_image`, `git_push`, `git_pull`, the Bandit Stash tools (`publish_artifact` and friends; Bandit Stash was called Artifacts, and is not `git stash`), and MCP tools from servers not marked `"local": true`. The approval card shows the full URL, the search text, or the git remote's URL. Plan mode refuses them. Allow rules in `.bandit/settings.json` and the `auto`/`dangerous` modes work as before. `fetch_image` refuses private, loopback and link-local addresses, like `web_fetch`.
+- **Tools that contact another host ask first** in `ask` mode: `web_fetch`, `web_search`, `fetch_image`, `git_push`, `git_pull`, the Bandit Stash tools (`publish_artifact` and friends; Bandit Stash was called Artifacts, and is not `git stash`), and MCP tools from servers not marked `"local": true`. The approval card shows the full URL, the search text, or the git remote's URL. Plan mode refuses them. Allow rules in `.bandit/settings.json` and the `auto`/`dangerous` modes work as before. `fetch_image` refuses private, loopback and link-local addresses, like `web_fetch`.
 - **Bandit Stash and image-generation tools** exist only while the chat provider is Bandit cloud; a saved key alone does not add them.
 - **Images in chat replies are not loaded automatically.** A remote image shows as its address; click it to load that one image (fetched by the extension through the same address guard as `web_fetch`).
 - **MCP servers** get your Bandit key only if their entry says `"auth": "bandit"` (and Burtson Labs' own server).

@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import type { IncomingMessage } from '../../messages';
+import { aboveCeiling, effectivePermissionMode, policyOwner } from '../../helpers/permissionModeResolver';
 import { VOICE_STT_API_KEY_SECRET_KEY, VOICE_TTS_API_KEY_SECRET_KEY } from '../../storageKeys';
 
 export interface ConfigMessageDeps {
@@ -38,9 +39,19 @@ export async function handleSetConfig(
     // Only the three cycleable modes are settable from the composer pill;
     // `dangerous` stays a deliberate settings-only choice. Anything else is
     // ignored so a malformed message can't push an invalid mode.
+    // A mode above the managed policy's ceiling is refused here too (the
+    // pill does not offer one, but a stale webview could still send it); the
+    // state sync puts the pill back on the effective mode.
     const next = typeof message.value === 'string' ? message.value : '';
     if (next === 'ask' || next === 'auto' || next === 'plan') {
-      await configuration.update('agent.permissionMode', next, vscode.ConfigurationTarget.Global);
+      const eff = effectivePermissionMode(configuration);
+      if (aboveCeiling(next, eff.maxMode)) {
+        void vscode.window.showWarningMessage(
+          `Bandit: ${policyOwner(eff)} policy allows at most ${eff.maxMode}, so ${next} mode is not available.`
+        );
+      } else {
+        await configuration.update('agent.permissionMode', next, vscode.ConfigurationTarget.Global);
+      }
       await deps.syncState();
     }
   }
