@@ -780,3 +780,23 @@ describe('program rules match the program, not words in its arguments', () => {
     }
   });
 });
+
+describe('win32: command words follow the C runtime argv rules (2026-12-18)', () => {
+  const win = { workspaceRoot: 'C:\\work\\proj', homeDir: 'C:\\Users\\u', platform: 'win32' as const };
+  const call = (c: string, args: string) => ({ name: 'run_command', params: { cmd: c, args } });
+  it('a backslash credential path is read as the path the program receives', () => {
+    expect(classifyRisk(call('type', '~\\.ssh\\id_rsa'), win).tier).toBe('critical');
+    expect(classifyRisk(call('type', 'C:\\Users\\u\\.aws\\credentials'), win).tier).toBe('critical');
+    expect(classifyRisk(call('copy', '~\\.ssh\\id_ed25519 C:\\tmp\\k'), win).tier).toBe('critical');
+    expect(commandOperandWords({ cmd: 'type', args: '~\\.ssh\\id_rsa' }, 'win32')).toContain('~\\.ssh\\id_rsa');
+  });
+  it('ordinary Windows paths are not mangled into something else', () => {
+    const words = commandOperandWords({ cmd: 'del', args: 'docs\\a.md "src\\my file.ts"' }, 'win32');
+    expect(words).toContain('docs\\a.md');
+    expect(words.join(' ')).not.toContain('docsa.md');
+    expect(classifyRisk(call('type', 'docs\\a.md'), win).tier).not.toBe('critical');
+  });
+  it('posix hosts keep the escape rules', () => {
+    expect(commandOperandWords({ cmd: 'cat', args: 'docs\\ a.md' })).toContain('docs a.md');
+  });
+});

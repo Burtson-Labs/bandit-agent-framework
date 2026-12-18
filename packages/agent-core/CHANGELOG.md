@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.132
+
+- `run_command` / `watch_command` split their `args` string with the host's dialect: `ToolExecutionContext.commandArgsDialect` (`posix`, the default and unchanged behaviour, or `windows`). `shellTokenize(input, dialect)`: the `windows` dialect follows the C runtime's argv rules — backslashes are literal except in a run before a double quote, double quotes group, `""` inside quotes is a literal quote, a single quote is an ordinary character — so on Windows `del docs\a.md` reaches cmd.exe as `docs\a.md` (it reached it as `docsa.md`, which can act on the wrong file). The shell-shape rewrite (`rewriteShellShapedRunCommand`, `rewriteShellShapedCalls`, `quoteArg`) takes the same dialect and quotes rewritten arguments the C-runtime way; the loop passes the context's dialect. `tokenizeCommand(line, dialect)` (security/commandPaths.ts) reads words the same way for hosts' risk rules. `ShellArgsDialect` exported.
+
 ## 1.6.131
 
 - `commandWrites` reads three shell dialects (security/commandPaths.ts): POSIX sh as before; cmd.exe when `opts.windows` is set (the shell the CLI runs commands through on Windows: backslashes are separators, `^` escapes, `%VAR%` expands, `%CD%`/`%USERPROFILE%` are known); and PowerShell for `powershell`/`pwsh -Command`, `-EncodedCommand` (decoded; an undecodable script counts as a write anywhere) and `Invoke-Expression` texts, or a cmdlet name at the top (backtick escapes, `$var`/`$env:X`/`$HOME`/`~`, `$X = 'v'` assignments, comma lists, `{ }` blocks, `#` comments, `> $null`). `cmd /c` scripts are read as cmd.exe. Variables the outer shell expands before the inner one runs are substituted into the nested text.

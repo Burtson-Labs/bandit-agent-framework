@@ -5,7 +5,7 @@
  * dependency on Node.js APIs, VS Code, or any specific host.
  */
 
-import type { AgentTool, ToolExecutionContext, ToolResult } from './tool-types';
+import type { AgentTool, ShellArgsDialect, ToolExecutionContext, ToolResult } from './tool-types';
 import { runPostEditTypeCheck } from './post-edit-checks';
 import { ToolRegistry } from './tool-registry';
 import { parseUnifiedPatch, applyParsedPatch, splitUnifiedPatchByFile, detectLineEnding, toLf, withLineEnding } from './unified-patch';
@@ -2643,7 +2643,8 @@ function rejectionMessage(baseCmd: string): string {
  * - Single and double quotes are STRIPPED from the output (they're
  * delimiters, not content).
  */
-export function shellTokenize(input: string): string[] {
+export function shellTokenize(input: string, dialect: ShellArgsDialect = 'posix'): string[] {
+  if (dialect === 'windows') {return windowsTokenize(input);}
   const out: string[] = [];
   let current = '';
   let inSingle = false;
@@ -2687,6 +2688,73 @@ export function shellTokenize(input: string): string[] {
     hasToken = true;
   }
   if (current.length > 0 || hasToken) {push();}
+  return out;
+}
+
+/**
+ * CommandLineToArgvW / C-runtime argv rules (what a program started on Windows
+ * receives, and what cmd.exe builtins see after our own quoting):
+ * - Whitespace separates arguments outside double quotes.
+ * - A run of 2n backslashes before a double quote is n backslashes and the
+ *   quote toggles quoting; 2n+1 backslashes before a double quote is n
+ *   backslashes and a literal quote. Backslashes anywhere else are literal,
+ *   so `docs\a.md` and `C:\Users\x` are paths, not escapes.
+ * - Inside quotes a doubled quote (`""`) is one literal quote (post-2008 CRT).
+ * - A single quote is an ordinary character.
+ */
+function windowsTokenize(input: string): string[] {
+  const out: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  let hasToken = false;
+  let i = 0;
+  while (i < input.length) {
+    const ch = input[i];
+    if (ch === '\\') {
+      let n = 0;
+      while (input[i + n] === '\\') {n++;}
+      if (input[i + n] === '"') {
+        current += '\\'.repeat(Math.floor(n / 2));
+        hasToken = true;
+        i += n;
+        if (n % 2 === 1) {
+          current += '"';
+          i++;
+          continue;
+        }
+        // An even run: the quote that follows is a delimiter, read next.
+        continue;
+      }
+      current += '\\'.repeat(n);
+      hasToken = true;
+      i += n;
+      continue;
+    }
+    if (ch === '"') {
+      hasToken = true;
+      if (inQuotes && input[i + 1] === '"') {
+        current += '"';
+        i += 2;
+        continue;
+      }
+      inQuotes = !inQuotes;
+      i++;
+      continue;
+    }
+    if (!inQuotes && /\s/.test(ch)) {
+      if (current.length > 0 || hasToken) {
+        out.push(current);
+        current = '';
+        hasToken = false;
+      }
+      i++;
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+    i++;
+  }
+  if (current.length > 0 || hasToken) {out.push(current);}
   return out;
 }
 
@@ -2824,7 +2892,7 @@ const runCommandTool: AgentTool = {
     const forbidden = forbiddenCommandReason(baseCmd);
     if (forbidden) {return { output: forbidden, isError: true };}
 
-    const args = preparsedArgs ?? (argsString ? shellTokenize(argsString) : []);
+    const args = preparsedArgs ?? (argsString ? shellTokenize(argsString, ctx.commandArgsDialect ?? 'posix') : []);
     if (inlineCode !== undefined && codeFlag) {
       args.unshift(codeFlag, inlineCode);
       inlineCode = undefined;
@@ -2986,7 +3054,7 @@ const watchCommandTool: AgentTool = {
     }
 
     const baseCmd = commandBaseName(cmd);
-    const args = preparsedArgs ?? (argsString ? shellTokenize(argsString) : []);
+    const args = preparsedArgs ?? (argsString ? shellTokenize(argsString, ctx.commandArgsDialect ?? 'posix') : []);
     // Same gate as run_command: forbidden programs, shell operators, then
     // built-in or host-admitted.
     const refusal = runCommandRefusal(cmd, args, ctx);

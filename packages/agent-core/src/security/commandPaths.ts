@@ -27,8 +27,14 @@ type Token = { kind: 'word'; value: string; raw: string } | { kind: 'op'; value:
 
 const OPS = ['&&', '||', ';;', '|&', '>>', '&>', '>|', '2>', ';', '|', '&', '>', '<'];
 
-/** A small POSIX-ish tokenizer: quotes, backslash escapes, operators. */
-export function tokenizeCommand(line: string): Token[] {
+/**
+ * A small POSIX-ish tokenizer: quotes, backslash escapes, operators. With
+ * `dialect: 'windows'` the words follow the C runtime's argv rules instead
+ * (backslashes literal except in a run before a double quote, `'` an
+ * ordinary character), which is what a program receives on Windows.
+ */
+export function tokenizeCommand(line: string, dialect: 'posix' | 'windows' = 'posix'): Token[] {
+  const win = dialect === 'windows';
   const out: Token[] = [];
   let i = 0;
   const n = line.length;
@@ -69,7 +75,25 @@ export function tokenizeCommand(line: string): Token[] {
     while (i < n) {
       const c = line[i];
       if (c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === ';' || c === '|' || c === '&' || c === '>' || c === '<') break;
-      if (c === "'") {
+      if (win && c === '\\') {
+        // C runtime: a run of backslashes is literal unless it ends at a quote.
+        let k = 0;
+        while (line[i + k] === '\\') {k++;}
+        if (line[i + k] === '"') {
+          value += '\\'.repeat(Math.floor(k / 2));
+          if (k % 2 === 1) {
+            value += '"';
+            i += k + 1;
+            continue;
+          }
+          i += k; // the quote opens a quoted run below
+        } else {
+          value += '\\'.repeat(k);
+          i += k;
+          continue;
+        }
+      }
+      if (c === "'" && !win) {
         const end = line.indexOf("'", i + 1);
         if (end === -1) {
           value += line.slice(i + 1);
@@ -78,16 +102,33 @@ export function tokenizeCommand(line: string): Token[] {
         }
         value += line.slice(i + 1, end);
         i = end + 1;
-      } else if (c === '"') {
+      } else if (line[i] === '"') {
         i++;
         while (i < n && line[i] !== '"') {
-          if (line[i] === '\\' && i + 1 < n && '"\\$`'.includes(line[i + 1])) {
+          if (win && line[i] === '\\') {
+            let k = 0;
+            while (line[i + k] === '\\') {k++;}
+            if (line[i + k] === '"') {
+              value += '\\'.repeat(Math.floor(k / 2));
+              if (k % 2 === 1) {
+                value += '"';
+                i += k + 1;
+                continue;
+              }
+              i += k;
+              break;
+            }
+            value += '\\'.repeat(k);
+            i += k;
+            continue;
+          }
+          if (!win && line[i] === '\\' && i + 1 < n && '"\\$`'.includes(line[i + 1])) {
             value += line[i + 1];
             i += 2;
           } else value += line[i++];
         }
         i++;
-      } else if (c === '\\' && i + 1 < n) {
+      } else if (!win && c === '\\' && i + 1 < n) {
         value += line[i + 1];
         i += 2;
       } else value += line[i++];

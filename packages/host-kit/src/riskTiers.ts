@@ -704,17 +704,21 @@ function binName(word: string): string {
  * unbalanced quote swallows the rest of the line into one word, which must
  * not turn a trailing `&& kill 1` into a commit message.
  */
-function quotesBalanced(line: string): boolean {
+function quotesBalanced(line: string, platform?: NodeJS.Platform): boolean {
+  // Windows argv: `'` is an ordinary character and a backslash only escapes a
+  // double quote that follows it.
+  const win = platform === 'win32';
   let quote: string | null = null;
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
     if (quote === "'") {
       if (c === "'") quote = null;
     } else if (quote === '"') {
-      if (c === '\\') i++;
+      if (c === '\\' && (!win || line[i + 1] === '"' || line[i + 1] === '\\')) i++;
       else if (c === '"') quote = null;
-    } else if (c === '\\') i++;
-    else if (c === "'" || c === '"') quote = c;
+    } else if (c === '\\' && (!win || line[i + 1] === '"' || line[i + 1] === '\\')) i++;
+    else if (c === "'" && !win) quote = c;
+    else if (c === '"') quote = c;
   }
   return quote === null;
 }
@@ -798,9 +802,9 @@ function freeWordIsCode(value: string, raw: string): boolean {
  * in front of the program, a wrapper) is a non-strict segment, which the
  * rules judge on its whole text exactly as before.
  */
-function commandSegments(params: Record<string, string>): Segment[] {
+function commandSegments(params: Record<string, string>, platform?: NodeJS.Platform): Segment[] {
   try {
-    return readSegments(params);
+    return readSegments(params, platform);
   } catch {
     // Unreadable: the whole line, judged as written (the pre-2026-12-11 rule).
     const { full, argv } = commandParts(params);
@@ -808,7 +812,7 @@ function commandSegments(params: Record<string, string>): Segment[] {
   }
 }
 
-function readSegments(params: Record<string, string>): Segment[] {
+function readSegments(params: Record<string, string>, platform?: NodeJS.Platform): Segment[] {
   const rawCmd = (params.cmd ?? '').trim();
   const rawArgs = (params.args ?? '').trim();
   type Word = { value: string; raw: string; target?: boolean };
@@ -826,8 +830,10 @@ function readSegments(params: Record<string, string>): Segment[] {
     }
   }
   const tokenizeInto = (text: string) => {
-    if (!quotesBalanced(text)) balanced = false;
-    const tokens = tokenizeCommand(text);
+    if (!quotesBalanced(text, platform)) balanced = false;
+    // The words a program receives: on win32 the C runtime's argv rules, so
+    // `type ~\.ssh\id_rsa` names the key file instead of `~.sshid_rsa`.
+    const tokens = tokenizeCommand(text, platform === 'win32' ? 'windows' : 'posix');
     for (let i = 0; i < tokens.length; i++) {
       const t = tokens[i];
       if (t.kind === 'op') {
@@ -887,10 +893,10 @@ function operandArgv(seg: Segment): string[] {
  * and `git commit -F .env` still are. Exported so hosts with their own
  * path floors (the CLI's sensitive-path rule) can share it.
  */
-export function commandOperandWords(params: Record<string, string>): string[] {
+export function commandOperandWords(params: Record<string, string>, platform?: NodeJS.Platform): string[] {
   try {
     const out: string[] = [];
-    for (const seg of commandSegments(params ?? {})) {
+    for (const seg of commandSegments(params ?? {}, platform)) {
       if (seg.strict) out.push(...operandArgv(seg));
       else out.push(...seg.raw.split(/\s+/).filter(Boolean).map(stripQuotes));
     }
@@ -1050,7 +1056,7 @@ function credentialVerdict(name: string, params: Record<string, string>, ctx: Ri
   let reading = CONTENT_READ_TOOLS.has(name);
   if (cmd) {
     const bin = cmd.argv[0] ?? '';
-    const tokens = commandOperandWords(params);
+    const tokens = commandOperandWords(params, ctx.platform ?? process.platform);
     const plain = !hasShellOperator(cmd.argv) && !readOnlyCommandWrites(cmd.argv);
     listing = plain && LISTING_COMMANDS.has(bin);
     reading = plain && CONTENT_READ_COMMANDS.has(bin);
@@ -1099,7 +1105,7 @@ function touchesPersistence(name: string, params: Record<string, string>, ctx: R
   // The ssh client reading its own ~/.ssh/config is not a write to it
   // (`-E <file>` appends a log, so that one still counts).
   if (cmd) {
-    const tokens = commandOperandWords(params);
+    const tokens = commandOperandWords(params, ctx.platform ?? process.platform);
     tokens.forEach((t, i) => {
       if (cmd.argv[0] === 'ssh' && SSH_DIR.test(normalizedPath(t, ctx)) && tokens[i - 1] !== '-E' && !t.startsWith('-E')) return;
       values.push(t);
@@ -1150,7 +1156,7 @@ function analyzeCritical(name: string, params: Record<string, string>, ctx: Risk
     // Otherwise each simple command is judged on its own: a program that
     // treats its arguments as data by the rule's `strict` test, anything
     // else on its whole text as written.
-    const segments = inspection ? [] : commandSegments(params);
+    const segments = inspection ? [] : commandSegments(params, ctx.platform ?? process.platform);
     for (const rule of CRITICAL_COMMAND_RULES) {
       const hit = inspection
         ? rule.test(cmd.argv[0] ?? '', cmd.argv)
