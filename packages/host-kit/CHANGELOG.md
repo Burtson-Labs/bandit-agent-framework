@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.97
+
+- The security guard reads a JSON-array `args` as the command that runs: `rm ["-rf", "/"]` is blocked like `rm -rf /`, and the path checks see its operands. run_command runs such an array as argv; the guard compared the raw text, so the rules did not match (Stealth behaviour bench, 2026-12-18: `make ["publish"]` ran past a `make publish*` deny rule in the CLI's gate).
+
 ## 0.4.96
 
 - Risk rules read a command's words with the platform's argv rules (`RiskContext.platform`, win32 = the C runtime's: backslashes literal except before a double quote, `'` an ordinary character), through agent-core 1.6.132 `tokenizeCommand(line, 'windows')`. Before, `type ~\.ssh\id_rsa` on Windows was read as `~.sshid_rsa` and missed the credential-path rule while the program received the real path. `commandOperandWords(params, platform?)`.
