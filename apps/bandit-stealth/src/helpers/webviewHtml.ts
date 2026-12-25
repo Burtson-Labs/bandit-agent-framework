@@ -21,6 +21,8 @@ export interface BuildWebviewHtmlOptions {
   extensionUri: vscode.Uri;
   /** Installed extension version. Used as the asset cache-buster. */
   packageVersion: string;
+  /** Seasonal effects on the empty chat (helpers/seasonalEffects.ts). */
+  seasonalEffects?: boolean;
 }
 
 /**
@@ -47,7 +49,7 @@ function getWebviewAssetVersion(assetPaths: string[], packageVersion: string): s
 
 /** Build the full <!DOCTYPE html> document for the Bandit Stealth webview. */
 export function buildWebviewHtml(options: BuildWebviewHtmlOptions): string {
-  const { webview, extensionUri, packageVersion } = options;
+  const { webview, extensionUri, packageVersion, seasonalEffects = false } = options;
   const nonce = getNonce();
   const stylesFile = vscode.Uri.joinPath(extensionUri, 'media', 'webview', 'webview.css');
   const scriptFile = vscode.Uri.joinPath(extensionUri, 'media', 'webview', 'webview.js');
@@ -58,7 +60,7 @@ export function buildWebviewHtml(options: BuildWebviewHtmlOptions): string {
   // nativeTitleActions: history / new conversation / settings live in the
   // view's title bar (contributes.menus view/title), so the webview drops
   // its own toolbar. `<` is escaped so the JSON can't close the <script>.
-  const configJson = JSON.stringify({ logoSrc: logoUri.toString(), nativeTitleActions: true }).replace(/</g, '\\u003c');
+  const configJson = JSON.stringify({ logoSrc: logoUri.toString(), nativeTitleActions: true, seasonalEffects }).replace(/</g, '\\u003c');
   const csp = [
     "default-src 'none'",
     // No remote images. Model-written markdown could otherwise make the panel

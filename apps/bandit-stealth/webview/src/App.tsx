@@ -2598,6 +2598,7 @@ export function App(): JSX.Element {
                       providerKind={providerKind}
                       ollamaModelMissing={ollamaModelMissing}
                       onSuggestPrompt={handleSuggestPrompt}
+                      seasonalEffects={bootConfig.seasonalEffects === true}
                     />
                   ) : (
                     <>

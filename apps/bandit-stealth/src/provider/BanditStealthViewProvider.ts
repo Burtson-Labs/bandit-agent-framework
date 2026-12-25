@@ -115,6 +115,7 @@ import {
   resolveTavilyKey,
   readBanditConfig
 } from '../helpers/banditConfigFile';
+import { seasonalEffectsEnabled } from '../helpers/seasonalEffects';
 import { handleSlashCommand as dispatchSlashCommand } from '../slash';
 
 import {
@@ -4207,7 +4208,8 @@ export class BanditStealthViewProvider implements vscode.WebviewViewProvider, vs
     return buildWebviewHtml({
       webview,
       extensionUri: this.context.extensionUri,
-      packageVersion
+      packageVersion,
+      seasonalEffects: seasonalEffectsEnabled(vscode.workspace.getConfiguration('banditStealth'))
     });
   }
 

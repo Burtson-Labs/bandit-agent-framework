@@ -37,6 +37,8 @@ export interface BanditConfigFile {
   tools?: {
     tavily?: { apiKey?: string };
   };
+  /** false: no seasonal effects, here and in the CLI (its /effects off). */
+  seasonalEffects?: boolean;
   /** App-level OTLP telemetry — opt-in, off by default. Same block the CLI
    *  reads; shared with the IDE host so one config drives both. */
   telemetry?: {

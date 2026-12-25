@@ -2,6 +2,10 @@
 
 All notable changes to **Bandit Stealth** are listed here. Versions follow the extension's own release cadence.
 
+## Unreleased
+
+- **Seasonal effects on the empty chat:** a little snow in December (to 5 January) and small fireworks at New Year, for 20 seconds when the panel loads or until you press a key. Never with reduced motion or a screen reader. Turn them off with `banditStealth.seasonalEffects`, or here and in the CLI with `"seasonalEffects": false` in `~/.bandit/config.json`.
+
 ## 1.7.465
 
 - File deny rules cover writes inside quoted shell commands such as `sh -c 'echo x > security/file'` and nested shell invocations. A shell allow rule cannot override a denied destination.

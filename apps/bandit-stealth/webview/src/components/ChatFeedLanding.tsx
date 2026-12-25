@@ -1,4 +1,5 @@
-import type { JSX } from "react";
+import { useEffect, useRef, type JSX } from "react";
+import { playSeasonal } from "../seasonal/playSeasonal";
 
 export interface ChatFeedLandingProps {
   heroLogoSrc: string;
@@ -9,6 +10,8 @@ export interface ChatFeedLandingProps {
   ollamaModelMissing: string | undefined;
   /** Put a suggested prompt in the composer (it is not sent). */
   onSuggestPrompt?: (prompt: string) => void;
+  /** Snow in December and fireworks at New Year behind the empty chat. */
+  seasonalEffects?: boolean;
 }
 
 /** Starter prompts shown under the empty state. They fill the composer;
@@ -27,9 +30,14 @@ export const LANDING_SUGGESTIONS: readonly string[] = [
  * - Default → one line of copy and a few starter prompts
  */
 export function ChatFeedLanding(props: ChatFeedLandingProps): JSX.Element {
-  const { heroLogoSrc, ollamaStatus, providerKind, ollamaModelMissing, onSuggestPrompt } = props;
+  const { heroLogoSrc, ollamaStatus, providerKind, ollamaModelMissing, onSuggestPrompt, seasonalEffects } = props;
+  const landingRef = useRef<HTMLDivElement>(null);
+  useEffect(
+    () => (seasonalEffects && landingRef.current ? playSeasonal(landingRef.current) : undefined),
+    [seasonalEffects]
+  );
   return (
-    <div className="stealth-landing">
+    <div className="stealth-landing" ref={landingRef}>
       <div className="stealth-landing__icon" aria-hidden="true">
         <img src={heroLogoSrc} alt="" />
       </div>

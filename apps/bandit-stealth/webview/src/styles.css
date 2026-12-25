@@ -2440,6 +2440,8 @@ body.bandit-theme-midnight {
   }
 }
 .stealth-landing {
+  /* The seasonal canvas fills it (seasonal/seasonalCanvas.ts). */
+  position: relative;
   height: 100%;
   display: flex;
   flex-direction: column;
