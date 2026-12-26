@@ -2,6 +2,7 @@
  * A project that has the list an older version wrote gets the present one.
  * Anything else that is there stays as it is, byte for byte.
  */
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
@@ -88,7 +89,8 @@ describe.each([
   });
 
   it.runIf(process.platform !== 'win32')('keeps the permissions', async () => {
-    fs.writeFileSync(file, EARLIER, { mode: 0o640 });
+    fs.writeFileSync(file, EARLIER);
+    fs.chmodSync(file, 0o640);
     await use();
     expect(fs.statSync(file).mode & 0o777).toBe(0o640);
     expect(fs.readFileSync(file, 'utf8')).toBe(PROJECT_GITIGNORE);
@@ -151,4 +153,10 @@ describe.each([
     expect(fs.readFileSync(file, 'utf8')).toBe(EARLIER);
     expect(names()).toEqual(['.gitignore', 'turns']);
   });
+});
+
+it('a changed list needs the one before it among EARLIER_LISTS', () => {
+  // Put the old value of this hash there, and an EARLIER text here to test it.
+  expect(createHash('sha256').update(PROJECT_GITIGNORE).digest('hex')).toBe(
+    '015ac257b10b04449f1a95f6894cd8da85f46577d4e84d304a41bf7a510175a4');
 });

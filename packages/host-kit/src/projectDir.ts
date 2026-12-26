@@ -10,6 +10,7 @@
  * folders, it also writes `.bandit/.gitignore` for those folders, unless a
  * `.gitignore` is already there. A file that a person edited is never changed.
  */
+import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -73,17 +74,13 @@ function isTopLevel(workspaceRoot: string, created: string): boolean {
   return !rest.includes(p.sep);
 }
 
-/** Projects this process has looked at (Windows only). */
+/** Projects this process has looked at. */
 const looked = new Set<string>();
 
-/**
- * Up to host-kit 0.4.98 the file was never written on Windows. So there, the
- * first use of a project in a session adds it when it is missing. A file that
- * exists is kept, an empty one too.
- */
-function firstUseOnWindows(workspaceRoot: string): boolean {
-  const key = plainPath(workspaceRoot).toLowerCase();
-  if (process.platform !== 'win32' || looked.has(key)) return false;
+function firstUse(workspaceRoot: string): boolean {
+  const root = plainPath(workspaceRoot);
+  const key = process.platform === 'win32' ? root.toLowerCase() : root;
+  if (looked.has(key)) return false;
   looked.add(key);
   return true;
 }
@@ -115,9 +112,60 @@ export async function ensureProjectGitignore(workspaceRoot: string): Promise<boo
   return writeProjectGitignore(workspaceRoot);
 }
 
+/**
+ * SHA-256 of each list that a released version wrote, the present one not
+ * among them. When PROJECT_GITIGNORE changes, the one before it goes here.
+ */
+const EARLIER_LISTS = new Set([
+  // host-kit 0.4.73 to 0.4.98, CLI 1.7.501, extension 1.7.455, Stealth IDE 0.2.143
+  'b766ad8da4dac5f203de1e671b68dba742e934c3811367a1f8927bd92bc4bde0'
+]);
+
+/**
+ * Exchange a `.gitignore` that is byte for byte a list Bandit wrote earlier
+ * for the present one. Any other file is a person's and stays: an edited or
+ * empty one, a link, one with a second name, a read-only one, another
+ * account's. The write is whole or not at all.
+ */
+function updateProjectGitignore(workspaceRoot: string): void {
+  const p = rules();
+  const banditDir = p.join(p.resolve(workspaceRoot), '.bandit');
+  const file = p.join(banditDir, '.gitignore');
+  // A name that every list ignores, should a crash leave it.
+  const temporary = p.join(banditDir, `gitignore.${randomUUID()}.tmp.local.json`);
+  try {
+    if (!fs.lstatSync(banditDir).isDirectory()) return;
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.nlink > 1 || stat.size > 4096) return;
+    if (process.getuid && stat.uid !== process.getuid()) return;
+    const isEarlier = () =>
+      EARLIER_LISTS.has(createHash('sha256').update(fs.readFileSync(file)).digest('hex'));
+    if (!isEarlier()) return;
+    fs.accessSync(file, fs.constants.W_OK);
+    try {
+      fs.writeFileSync(temporary, PROJECT_GITIGNORE, { encoding: 'utf-8', flag: 'wx' });
+      fs.chmodSync(temporary, stat.mode & 0o777);
+      // Edited in the meantime: that stays.
+      if (isEarlier()) fs.renameSync(temporary, file);
+    } finally {
+      fs.rmSync(temporary, { force: true });
+    }
+  } catch {
+    // No file, or a folder that cannot be written: the next session tries again.
+  }
+}
+
+/**
+ * Up to host-kit 0.4.98 the file was never written on Windows. So there, the
+ * first use of a project in a session adds it when it is missing. A file that
+ * exists is kept, an empty one too. On every system the first use brings a
+ * list from an older version up to date.
+ */
 function afterMkdir(workspaceRoot: string, created: string | undefined): void {
-  const first = firstUseOnWindows(workspaceRoot);
-  if (first || (created && isTopLevel(workspaceRoot, created))) writeProjectGitignore(workspaceRoot);
+  const first = firstUse(workspaceRoot);
+  const add = first && process.platform === 'win32';
+  if (add || (created && isTopLevel(workspaceRoot, created))) writeProjectGitignore(workspaceRoot);
+  if (first) updateProjectGitignore(workspaceRoot);
 }
 
 /**
