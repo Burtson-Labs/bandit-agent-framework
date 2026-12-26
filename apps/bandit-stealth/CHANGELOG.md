@@ -2,7 +2,7 @@
 
 All notable changes to **Bandit Stealth** are listed here. Versions follow the extension's own release cadence.
 
-## Unreleased
+## 1.7.466
 
 - **Seasonal effects on the empty chat:** a little snow in December (to 5 January) and small fireworks at New Year, for 20 seconds when the panel loads or until you press a key. Never with reduced motion or a screen reader. Turn them off with `banditStealth.seasonalEffects`, or here and in the CLI with `"seasonalEffects": false` in `~/.bandit/config.json`.
 
