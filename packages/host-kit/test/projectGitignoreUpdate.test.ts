@@ -59,12 +59,22 @@ describe.each([
     expect(names()).toEqual(['.gitignore', 'turns']);
   });
 
+  // A checkout with core.autocrlf, the usual choice of Git for Windows.
+  it('replaces it with Windows line ends too, and keeps those', async () => {
+    fs.writeFileSync(file, EARLIER.replace(/\n/g, '\r\n'));
+    await use();
+    expect(fs.readFileSync(file, 'utf8')).toBe(PROJECT_GITIGNORE.replace(/\n/g, '\r\n'));
+    expect(names()).toEqual(['.gitignore', 'turns']);
+  });
+
   it.each([
     ['one line more', `${EARLIER}mine/\n`],
     ['one line less', EARLIER.replace('turns/\n', '')],
     ['another line in a line’s place', EARLIER.replace('tmp/', 'tmq/')],
     ['no last line break', EARLIER.slice(0, -1)],
-    ['Windows line ends', EARLIER.replace(/\n/g, '\r\n')],
+    ['a Windows line end in one place only', EARLIER.replace('\n', '\r\n')],
+    ['Windows line ends and an edit', `${EARLIER}mine/\n`.replace(/\n/g, '\r\n')],
+    ['the present list with Windows line ends', PROJECT_GITIGNORE.replace(/\n/g, '\r\n')],
     ['a byte order mark', `\uFEFF${EARLIER}`],
     ['nothing in it', ''],
     ['the present list', PROJECT_GITIGNORE],
