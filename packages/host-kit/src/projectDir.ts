@@ -32,14 +32,57 @@ export const PROJECT_GITIGNORE = [
   ''
 ].join('\n');
 
+/** Windows' rules on Windows, else this system's. */
+const rules = (): path.PlatformPath => (process.platform === 'win32' ? path.win32 : path);
+
 /**
- * Write `<workspace>/.bandit/.gitignore` unless one exists. Never throws:
- * a read-only workspace must not break the agent.
+ * The same path without Windows' extended-length or device prefix. A recursive
+ * mkdir there names the first folder it made as `\\?\W:\x` or
+ * `\\?\UNC\server\share\x`, which no plain path equals.
  */
-export async function ensureProjectGitignore(workspaceRoot: string): Promise<boolean> {
-  const file = path.join(path.resolve(workspaceRoot), '.bandit', '.gitignore');
+function plainPath(p: string): string {
+  if (process.platform !== 'win32') return path.resolve(p);
+  const bare = p
+    .replace(/\//g, '\\')
+    .replace(/^\\\\[?.]\\(?:(UNC)\\|(?=[a-z]:))/i, (_, unc?: string) => (unc ? '\\\\' : ''));
+  return path.win32.resolve(bare);
+}
+
+/** Whether `created` is `<workspace>/.bandit` or a folder directly in it. */
+function isTopLevel(workspaceRoot: string, created: string): boolean {
+  const p = rules();
+  // On Windows `relative` takes upper and lower case for the same.
+  const rest = p.relative(p.join(plainPath(workspaceRoot), '.bandit'), plainPath(created));
+  return !rest.includes(p.sep);
+}
+
+/** Projects this process has looked at (Windows only). */
+const looked = new Set<string>();
+
+/**
+ * Up to host-kit 0.4.98 the file was never written on Windows. So there, the
+ * first use of a project in a session adds it when it is missing. A file that
+ * exists is kept, an empty one too.
+ */
+function firstUseOnWindows(workspaceRoot: string): boolean {
+  const key = plainPath(workspaceRoot).toLowerCase();
+  if (process.platform !== 'win32' || looked.has(key)) return false;
+  looked.add(key);
+  return true;
+}
+
+/**
+ * Only into the project's own `.bandit`: not through a link (or a junction)
+ * that leads elsewhere, and not over or through anything named .gitignore.
+ */
+function writeProjectGitignore(workspaceRoot: string): boolean {
+  const p = rules();
+  const banditDir = p.join(p.resolve(workspaceRoot), '.bandit');
+  const file = p.join(banditDir, '.gitignore');
   try {
-    await fs.promises.writeFile(file, PROJECT_GITIGNORE, { encoding: 'utf-8', flag: 'wx' });
+    if (!fs.lstatSync(banditDir).isDirectory()) return false;
+    if (fs.lstatSync(file, { throwIfNoEntry: false })) return false;
+    fs.writeFileSync(file, PROJECT_GITIGNORE, { encoding: 'utf-8', flag: 'wx' });
     return true;
   } catch {
     // EEXIST (keep the user's file) or an unwritable folder.
@@ -48,33 +91,31 @@ export async function ensureProjectGitignore(workspaceRoot: string): Promise<boo
 }
 
 /**
+ * Write `<workspace>/.bandit/.gitignore` unless one exists. Never throws:
+ * a read-only workspace must not break the agent.
+ */
+export async function ensureProjectGitignore(workspaceRoot: string): Promise<boolean> {
+  return writeProjectGitignore(workspaceRoot);
+}
+
+function afterMkdir(workspaceRoot: string, created: string | undefined): void {
+  const first = firstUseOnWindows(workspaceRoot);
+  if (first || (created && isTopLevel(workspaceRoot, created))) writeProjectGitignore(workspaceRoot);
+}
+
+/**
  * `mkdir -p` for a folder inside `<workspace>/.bandit/`. When this call
  * creates `.bandit/` itself or one of its top-level folders (turns/,
  * checkpoints/, ...), it also writes `.bandit/.gitignore` (see above).
  * Creating a deeper folder under an existing one does not, so a user who
- * deleted the file is not overruled on every turn.
+ * deleted the file is not overruled on every turn. On Windows the first use
+ * of a project in a session writes it too.
  */
 export async function mkdirInProjectBandit(workspaceRoot: string, dir: string): Promise<void> {
-  const banditDir = path.join(path.resolve(workspaceRoot), '.bandit');
-  const first = await fs.promises.mkdir(dir, { recursive: true });
-  if (!first) return;
-  const created = path.resolve(first);
-  if (created === banditDir || path.dirname(created) === banditDir) {
-    await ensureProjectGitignore(workspaceRoot);
-  }
+  afterMkdir(workspaceRoot, await fs.promises.mkdir(dir, { recursive: true }));
 }
 
 /** Synchronous `mkdirInProjectBandit`, for callers that cannot await. */
 export function mkdirInProjectBanditSync(workspaceRoot: string, dir: string): void {
-  const banditDir = path.join(path.resolve(workspaceRoot), '.bandit');
-  const first = fs.mkdirSync(dir, { recursive: true });
-  if (!first) return;
-  const created = path.resolve(first);
-  if (created === banditDir || path.dirname(created) === banditDir) {
-    try {
-      fs.writeFileSync(path.join(banditDir, '.gitignore'), PROJECT_GITIGNORE, { encoding: 'utf-8', flag: 'wx' });
-    } catch {
-      // EEXIST (keep the user's file) or an unwritable folder.
-    }
-  }
+  afterMkdir(workspaceRoot, fs.mkdirSync(dir, { recursive: true }));
 }
