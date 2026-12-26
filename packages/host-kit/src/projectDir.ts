@@ -118,12 +118,14 @@ export async function ensureProjectGitignore(workspaceRoot: string): Promise<boo
  */
 const EARLIER_LISTS = new Set([
   // host-kit 0.4.73 to 0.4.98, CLI 1.7.501, extension 1.7.455, Stealth IDE 0.2.143
-  'b766ad8da4dac5f203de1e671b68dba742e934c3811367a1f8927bd92bc4bde0'
+  'b766ad8da4dac5f203de1e671b68dba742e934c3811367a1f8927bd92bc4bde0',
+  // The same with CRLF: out of git on Windows, with core.autocrlf.
+  '10be2b179606b28af3b3a60919a3109ad745c4f22cec6bb9c5fb932b26e348d3'
 ]);
 
 /**
  * Exchange a `.gitignore` that is byte for byte a list Bandit wrote earlier
- * for the present one. Any other file is a person's and stays: an edited or
+ * for the present one, with the line ends it had. Any other file is a person's and stays: an edited or
  * empty one, a link, one with a second name, a read-only one, another
  * account's. The write is whole or not at all.
  */
@@ -141,9 +143,11 @@ function updateProjectGitignore(workspaceRoot: string): void {
     const isEarlier = () =>
       EARLIER_LISTS.has(createHash('sha256').update(fs.readFileSync(file)).digest('hex'));
     if (!isEarlier()) return;
+    const crlf = fs.readFileSync(file).includes('\r\n');
+    const list = crlf ? PROJECT_GITIGNORE.replace(/\n/g, '\r\n') : PROJECT_GITIGNORE;
     fs.accessSync(file, fs.constants.W_OK);
     try {
-      fs.writeFileSync(temporary, PROJECT_GITIGNORE, { encoding: 'utf-8', flag: 'wx' });
+      fs.writeFileSync(temporary, list, { encoding: 'utf-8', flag: 'wx' });
       fs.chmodSync(temporary, stat.mode & 0o777);
       // Edited in the meantime: that stays.
       if (isEarlier()) fs.renameSync(temporary, file);
