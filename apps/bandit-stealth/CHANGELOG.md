@@ -5,6 +5,7 @@ All notable changes to **Bandit Stealth** are listed here. Versions follow the e
 ## 1.7.466
 
 - **Seasonal effects on the empty chat:** a little snow in December (to 5 January) and small fireworks at New Year, for 20 seconds when the panel loads or until you press a key. Never with reduced motion or a screen reader. Turn them off with `banditStealth.seasonalEffects`, or here and in the CLI with `"seasonalEffects": false` in `~/.bandit/config.json`.
+- **Windows: Bandit's logs stay out of git.** On Windows the extension never wrote `.bandit/.gitignore`, so turn logs and checkpoints, which hold your prompts and parts of your files, showed in `git status` and could be committed. The file is now written at the first message in a project, also in one that already has a `.bandit` folder without it. A `.gitignore` you already have there is kept. Logs that are already in git stay there; `git ls-files .bandit` lists them, and `git rm -r --cached --ignore-unmatch .bandit/turns .bandit/checkpoints` and a commit stop git from following them and keep your copies. Take care: when colleagues pull that commit, git deletes those files from their folders, so they should copy first what they want to keep. Old commits still contain them.
 
 ## 1.7.465
 
