@@ -4,6 +4,7 @@
 
 - **Windows: `.bandit/.gitignore` is written.** Up to 0.4.98 it never was, so turn logs and checkpoints, which hold prompts and parts of files, showed in `git status` and could be committed. A recursive `mkdir` names the folder it made as `\\?\W:\...`; `mkdirInProjectBandit` and `mkdirInProjectBanditSync` compared that with the plain path. They now compare without the `\\?\`, `\\.\` and `\\?\UNC\` prefixes, whatever the slashes, the letter case or a trailing separator. On Windows the first use of a project in a session also adds the file when it is missing. A file that exists is kept, an empty one too; a deleted one comes back in the next session. Logs that are already in git stay there: `git ls-files .bandit` shows them.
 - **`.bandit/.gitignore` is not written through a link**, on any system: nothing is written when `.bandit` is a link or junction, or when anything named `.gitignore` is there. `ensureProjectGitignore` follows the same rule.
+- **`.bandit/.gitignore` covers more per-user files:** `tool-details/` (the extension's copy of each tool call, with its input and up to 64 KB of output), `active-turns/`, `plans/`, `agent-report.json`, `embeddings.json`, `workspace-index-v1.json`, `migration-preview/` and unfinished `*.tmp` files. The new folder and file names count at the top of `.bandit` only. What a team shares stays out of the list: settings, skills, memory, specs, evals. So does `mcp-servers.json`, which can hold access tokens: look before you commit it. Files that are already in git stay there.
 
 ## 0.4.88
 

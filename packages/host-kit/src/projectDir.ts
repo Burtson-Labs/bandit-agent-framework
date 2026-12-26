@@ -8,16 +8,24 @@
  * showed `?? .bandit/`, and a routine `git add -A && git push` published the
  * turn logs. Now, when Bandit creates `.bandit/` or one of its per-user
  * folders, it also writes `.bandit/.gitignore` for those folders, unless a
- * `.gitignore` is already there. An existing file is never changed.
+ * `.gitignore` is already there. A file that a person edited is never changed.
  */
 import * as fs from 'fs';
 import * as path from 'path';
 
+/**
+ * A new entry starts with `/`: it holds for the top of `.bandit` only, and a
+ * skill or memory folder may use the same name. Stealth IDE keeps this text
+ * word for word (bandit-stealth `src/local/banditGitignore.ts`).
+ */
 export const PROJECT_GITIGNORE = [
-  '# Written by Bandit when it created this folder. Bandit never overwrites',
-  '# this file; edit or delete it as you like.',
+  '# Written by Bandit. Once you edit this file, Bandit leaves it alone. Empty',
+  '# it to ignore nothing; if you delete it, Bandit can write it again.',
   '# Per-user logs and local state. They can contain prompts, tool arguments',
   '# and excerpts of file contents, so they are kept out of git.',
+  '# Not listed, so that a team can share them: settings.json, skills, memory',
+  '# and the like. Look for access tokens in mcp-servers.json before you commit',
+  '# it.',
   'turns/',
   'checkpoints/',
   'sessions/',
@@ -29,6 +37,15 @@ export const PROJECT_GITIGNORE = [
   'graph-run.json',
   '*.log',
   '*.local.json',
+  '*.tmp',
+  '*.tmp-*',
+  '/tool-details/',
+  '/active-turns/',
+  '/plans/',
+  '/migration-preview/',
+  '/agent-report.json',
+  '/embeddings.json',
+  '/workspace-index-v1.json',
   ''
 ].join('\n');
 
